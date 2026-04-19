@@ -1,7 +1,7 @@
 # Migrating to knot
 
 This is the mechanical guide. For *why*, see [COMPARISON.md](./COMPARISON.md)
-and [the announcement post](https://TODO).
+and the announcement post (link TBD, see repo).
 
 ## From `cryptr`
 

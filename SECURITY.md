@@ -5,7 +5,7 @@
 **Do not open a public GitHub issue for security problems.**
 
 Please use [GitHub private security advisories](https://github.com/lux-in-tenebris-lucet/knot/security/advisories/new)
-or email security@[TODO].
+or email abhilaksh@nox.today.
 
 You can expect:
 - Acknowledgement within 72 hours.

@@ -164,7 +164,7 @@ hit 1.0. API may change until then.
 
 ## Security disclosure
 
-Email **security@[TODO]** (or open a private GitHub security advisory).
+Email **abhilaksh@nox.today** (or open a private GitHub security advisory).
 See [SECURITY.md](./SECURITY.md).
 
 ## License
