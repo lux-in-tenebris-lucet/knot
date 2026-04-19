@@ -25,12 +25,30 @@ database so that partial breaches degrade gracefully.
 - **Cross-tenant data access.** Decrypting tenant A's ciphertext with tenant
   B's id fails — AES-GCM authenticated additional data binds each envelope
   to its tenant.
-- **Tampered ciphertext.** Bit-flips, truncation, replayed tags — all fail
-  closed via GCM's authenticated encryption.
+- **Tampered ciphertext.** Bit-flips to the wrapped DEK, nonces, or payload
+  fail cleanly via GCM's authenticated encryption.
 - **Silent plaintext acceptance.** Strict mode (default) rejects anything
   that isn't a valid knot envelope on decrypt.
+- **Optional ciphertext-swap prevention (opt-in `aad`).** Callers can pass
+  an `aad` string (e.g. field or row identifier) to bind ciphertext to a
+  context within a tenant. Different `aad` on decrypt fails.
 
 ### What Knot does NOT protect against
+
+- **Ciphertext replay within the same binding.** Without an `aad` value, a
+  valid envelope encrypted for `(masterKey, tenantId)` is interchangeable
+  with any other envelope for the same `(masterKey, tenantId)`. An attacker
+  with database write access could copy tenant A's `apiKey` ciphertext into
+  their `webhookSecret` column, or copy a stale ciphertext over a newer one.
+  Decryption would succeed. To mitigate, pass `{ aad: fieldName }` (or a
+  row-specific binding like `{ aad: \`${fieldName}:${rowId}\` }`) on both
+  encrypt and decrypt. The ORM adapters expose an `aadFor` config for this.
+- **Freshness / rollback.** The envelope has no timestamp or sequence
+  number. An attacker who has seen prior ciphertexts can restore an older
+  value if they have write access. Out of scope for the library; handle at
+  the application layer (e.g. audit log, version columns).
+
+### Other scenarios NOT in scope
 
 - **Combined DB + master-key leak.** The attacker can derive each tenant's
   key and decrypt. Linear overhead only; not a cryptographic barrier.

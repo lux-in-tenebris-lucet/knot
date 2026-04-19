@@ -1,4 +1,4 @@
-export { Knot, type KnotOptions } from './knot.js';
+export { Knot, type KnotOptions, type EncryptOptions } from './knot.js';
 export { BlindIndex, type BlindIndexOptions } from './blind-index.js';
 export {
   KnotError,

@@ -14,6 +14,26 @@ export interface KnotOptions {
   strict?: boolean;
 }
 
+export interface EncryptOptions {
+  /**
+   * Additional authenticated data. If supplied, the same `aad` must be
+   * provided on decrypt — otherwise decryption fails. Useful for binding
+   * ciphertext to a specific context (e.g. a field name, row id, or
+   * composite `"${model}:${field}"`) within a tenant, preventing
+   * ciphertexts from being swapped across fields or rows.
+   *
+   * Important: if the `aad` string changes between encrypt and decrypt
+   * (e.g. you rename a column), existing ciphertext becomes unreadable.
+   * Treat the `aad` value you pick as part of the data schema.
+   */
+  aad?: string;
+}
+
+function buildDataAad(tenantId: string, aad?: string): string {
+  const base = `knot:v${ENVELOPE_VERSION}:data:${tenantId}`;
+  return aad ? `${base}:${aad}` : base;
+}
+
 const DEFAULT_KEY_ID = 'primary';
 
 export class Knot {
@@ -78,7 +98,11 @@ export class Knot {
     return [...this.#masters.keys()];
   }
 
-  async encrypt(tenantId: string, plaintext: string | Uint8Array): Promise<string> {
+  async encrypt(
+    tenantId: string,
+    plaintext: string | Uint8Array,
+    opts: EncryptOptions = {}
+  ): Promise<string> {
     assertTenantId(tenantId);
     const bytes = typeof plaintext === 'string' ? te.encode(plaintext) : plaintext;
 
@@ -100,7 +124,7 @@ export class Knot {
       dek,
       dataNonce,
       bytes,
-      te.encode(`knot:v${ENVELOPE_VERSION}:data:${tenantId}`)
+      te.encode(buildDataAad(tenantId, opts.aad))
     );
 
     zero(dek);
@@ -115,12 +139,16 @@ export class Knot {
     });
   }
 
-  async decrypt(tenantId: string, envelope: string): Promise<string> {
-    const bytes = await this.decryptBytes(tenantId, envelope);
+  async decrypt(tenantId: string, envelope: string, opts: EncryptOptions = {}): Promise<string> {
+    const bytes = await this.decryptBytes(tenantId, envelope, opts);
     return new TextDecoder().decode(bytes);
   }
 
-  async decryptBytes(tenantId: string, envelope: string): Promise<Uint8Array> {
+  async decryptBytes(
+    tenantId: string,
+    envelope: string,
+    opts: EncryptOptions = {}
+  ): Promise<Uint8Array> {
     assertTenantId(tenantId);
 
     if (this.#strict && !isEnvelope(envelope)) {
@@ -147,7 +175,7 @@ export class Knot {
         dek,
         parsed.dataNonce,
         parsed.ciphertext,
-        te.encode(`knot:v${ENVELOPE_VERSION}:data:${tenantId}`)
+        te.encode(buildDataAad(tenantId, opts.aad))
       );
       return plaintext;
     } finally {

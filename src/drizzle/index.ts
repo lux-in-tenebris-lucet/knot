@@ -27,8 +27,8 @@ import type { Knot } from '../knot.js';
  * where legacy plaintext rows may still exist alongside encrypted ones.
  */
 
-export async function seal(knot: Knot, tenantId: string, plaintext: string): Promise<string> {
-  return knot.encrypt(tenantId, plaintext);
+export async function seal(knot: Knot, tenantId: string, plaintext: string, aad?: string): Promise<string> {
+  return knot.encrypt(tenantId, plaintext, aad === undefined ? {} : { aad });
 }
 
 export interface RevealOptions {
@@ -45,19 +45,30 @@ export async function reveal(
   knot: Knot,
   tenantId: string,
   envelope: string | null | undefined,
-  opts: RevealOptions = {}
+  opts: RevealOptions & { aad?: string } = {}
 ): Promise<string | null> {
   if (envelope == null) return null;
   if (opts.allowPlaintext) {
     const { isEnvelope } = await import('../envelope.js');
     if (!isEnvelope(envelope)) return envelope;
   }
-  return knot.decrypt(tenantId, envelope);
+  return knot.decrypt(tenantId, envelope, opts.aad === undefined ? {} : { aad: opts.aad });
 }
 
 export interface RevealConfig {
   tenantIdColumn: string;
   fields: readonly string[];
+  /**
+   * Optional AAD derivation from field name. When provided, the returned
+   * string is bound into the ciphertext on encrypt and required on decrypt —
+   * this prevents ciphertext-swap attacks across fields within the same
+   * tenant (e.g. copying tenant A's `email` ciphertext into their `apiKey`
+   * column). The same function must be used on both sides.
+   *
+   * If the returned value changes for a field (e.g. schema rename), existing
+   * ciphertext becomes unreadable. Treat the output as part of your schema.
+   */
+  aadFor?: (fieldName: string) => string;
 }
 
 export async function revealRows<T extends Record<string, unknown>>(
@@ -81,7 +92,8 @@ export async function revealRows<T extends Record<string, unknown>>(
         if (v == null) continue;
         if (typeof v !== 'string') continue;
         if (opts.allowPlaintext && !isEnvelope(v)) continue;
-        out[f] = await knot.decrypt(tenantId, v);
+        const aad = cfg.aadFor ? cfg.aadFor(f) : undefined;
+        out[f] = await knot.decrypt(tenantId, v, aad === undefined ? {} : { aad });
       }
       return out as T;
     })
@@ -103,10 +115,12 @@ export async function sealRow<T extends Record<string, unknown>>(
   for (const f of cfg.fields) {
     const v = out[f];
     if (v == null) continue;
-    if (typeof v !== 'string' || v.length === 0) continue;
-    // Always encrypt. No prefix-based skip: a plaintext value happening to
-    // start with "k1." must NOT bypass encryption.
-    out[f] = await knot.encrypt(tenantId, v);
+    if (typeof v !== 'string') continue;
+    // Always encrypt non-null strings — including empty strings. No
+    // prefix-based skip: a plaintext value happening to start with "k1."
+    // must NOT bypass encryption.
+    const aad = cfg.aadFor ? cfg.aadFor(f) : undefined;
+    out[f] = await knot.encrypt(tenantId, v, aad === undefined ? {} : { aad });
   }
   return out as T;
 }

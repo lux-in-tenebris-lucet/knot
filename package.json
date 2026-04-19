@@ -1,6 +1,6 @@
 {
   "name": "knot",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Per-tenant encryption for multi-tenant SaaS. HKDF-derived keys, AES-256-GCM, no infra.",
   "keywords": [
     "encryption",

@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2]
+
+### Security / correctness
+- **[HIGH]** Prisma extension now wraps `findUniqueOrThrow`, `findFirstOrThrow`,
+  `updateMany`, `updateManyAndReturn`, `createManyAndReturn`, `delete`, and
+  `deleteMany`. Previously these methods fell through unmodified — an
+  adapter positioned as "transparent encryption" silently returned raw
+  ciphertext for any call that wasn't in the narrow supported set.
+- **[MEDIUM]** Empty strings are now encrypted by the adapters. The prior
+  `v.length === 0` skip left `""` values as plaintext on write, which then
+  failed on readback with `StrictModeViolationError`.
+- **[MEDIUM]** `SECURITY.md` now accurately describes the integrity model.
+  The previous "replayed tags fail closed" claim was overstated — the
+  baseline AAD binds only (version, keyId, tenantId), so same-tenant
+  ciphertext is interchangeable across fields and rows. New section makes
+  this explicit and points at the opt-in `aad`.
+- **[MEDIUM]** `docs/MIGRATING.md` backfill recipe rewritten to use a raw
+  Prisma client. The previous snippet either threw (no tenantId in
+  `where`) or double-encrypted (adapter re-sealing an already-sealed
+  value). Repro added to the test suite implicitly via the double-encrypt
+  guard.
+
+### Added
+- Optional `aad` parameter on `Knot.encrypt()` / `Knot.decrypt()` /
+  `Knot.decryptBytes()` for binding ciphertext to a context (field name,
+  row id, etc.) within a tenant. Same `aad` required on decrypt.
+- `aadFor` option on `ModelConfig` (Prisma) and `RevealConfig` (Drizzle)
+  to auto-populate `aad` per field. Opt-in; default remains tenant-only
+  binding.
+- `updateMany` now requires the `where` clause to pin the tenant id.
+  Without it, data cannot be safely encrypted across a multi-tenant
+  result set — the adapter throws rather than silently mis-encrypting.
+- 20 new tests covering AAD binding, new Prisma methods, empty-string
+  handling, and cross-field-swap prevention.
+
 ## [0.1.1]
 
 ### Security

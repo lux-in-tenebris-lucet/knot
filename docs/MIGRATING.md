@@ -26,14 +26,7 @@ npx knot generate-key   # stash in MASTER_KEY=<...>
 
 You can keep your existing cryptr key around for the decrypt-only phase.
 
-### Step 2 — introduce knot alongside cryptr
-
-> **Migration flag:** if you're using the Prisma or Drizzle adapters during
-> the transition, pass `allowPlaintextReads: true` (Prisma) or
-> `{ allowPlaintext: true }` on `reveal()` / `revealRows()` (Drizzle). By
-> default the adapters are fail-closed and will refuse to return a
-> non-envelope value. Flip the flag off once the backfill is complete.
-
+### Step 2 — introduce knot alongside cryptr in your app reads
 
 ```ts
 import Cryptr from 'cryptr';
@@ -55,34 +48,62 @@ export async function reveal(tenantId: string, sealed: string): Promise<string> 
 
 All **new writes** go through knot. Reads handle both formats.
 
+> **Adapter migration flag.** If you're using the Prisma or Drizzle adapters
+> during the transition, pass `allowPlaintextReads: true` (Prisma) or
+> `{ allowPlaintext: true }` on `reveal()` / `revealRows()` (Drizzle). By
+> default the adapters are fail-closed and will refuse to return a
+> non-envelope value. Flip the flag off once the backfill is complete.
+
 ### Step 3 — backfill (background job)
 
+Run the backfill with a **raw** Prisma client (not the extended one). This
+avoids double-encryption — the adapter would otherwise re-encrypt the
+already-sealed value you pass in.
+
 ```ts
+import { PrismaClient } from '@prisma/client';
+import Cryptr from 'cryptr';
+import { Knot } from 'knot';
+
+const raw    = new PrismaClient();            // NOT extended with knotPrisma
+const cryptr = new Cryptr(process.env.ENCRYPTION_KEY!);
+const knot   = Knot.fromEnv();
+
 async function backfill() {
-  const batch = await db.apiKey.findMany({
-    where: { value: { not: { startsWith: 'k1.' } } },
-    take: 500,
-  });
-  for (const row of batch) {
-    const plain = cryptr.decrypt(row.value);
-    const sealed = await knot.encrypt(row.organizationId, plain);
-    await db.apiKey.update({ where: { id: row.id }, data: { value: sealed } });
+  while (true) {
+    const batch = await raw.apiKey.findMany({
+      where: { value: { not: { startsWith: 'k1.' } } },
+      take: 500,
+    });
+    if (batch.length === 0) break;
+    for (const row of batch) {
+      const plain  = cryptr.decrypt(row.value);
+      const sealed = await knot.encrypt(row.organizationId, plain);
+      await raw.apiKey.update({
+        where: { id: row.id },
+        data:  { value: sealed },
+      });
+    }
   }
 }
 ```
 
-Run until no rows remain with the old format.
+Why a raw client: your extended client (with `knotPrisma`) always encrypts
+on write. If you pass it an already-sealed envelope, it will encrypt it
+again, producing nested ciphertext that won't round-trip. Raw client writes
+the string verbatim.
 
 ### Step 4 — retire cryptr
 
-Remove the fallback branch and delete `ENCRYPTION_KEY`. Done.
+Remove the fallback branch, delete `ENCRYPTION_KEY`, and turn off any
+`allowPlaintextReads` / `allowPlaintext` flags. Done.
 
 ---
 
 ## From `@47ng/cloak` or `@47ng/prisma-field-encryption`
 
 Same shape. Detect envelope format prefix on read; prefer knot on write;
-backfill in the background.
+backfill in the background with a raw Prisma client.
 
 ```ts
 // cloak format: "v1.aesgcm256.<fingerprint>.<data>"
@@ -109,6 +130,7 @@ const knot = Knot.fromEnv();
 const prisma = new PrismaClient().$extends(knotPrisma({
   knot,
   models: { ApiKey: { tenantIdColumn: 'organizationId', fields: ['value'] } },
+  allowPlaintextReads: true, // during migration only — remove after backfill
 }));
 ```
 
@@ -146,7 +168,8 @@ const plain  = await knot.decrypt(tenantId, sealed);
 ```
 
 Read-side migration: detect your homemade format, decrypt, re-encrypt with
-knot. Same staged rollout as the cryptr migration above.
+knot. Same staged rollout as the cryptr migration above. Use a raw Prisma
+client for the backfill if you're using the adapter.
 
 ---
 
