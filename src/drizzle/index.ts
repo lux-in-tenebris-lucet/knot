@@ -1,5 +1,4 @@
 import type { Knot } from '../knot.js';
-import { isEnvelope } from '../envelope.js';
 
 /**
  * Drizzle does not have a middleware hook like Prisma $extends. These helpers
@@ -22,17 +21,37 @@ import { isEnvelope } from '../envelope.js';
  *     tenantIdColumn: 'organizationId',
  *     fields: ['value'],
  *   });
+ *
+ * All reveal paths are fail-closed by default: non-envelope input or decrypt
+ * failure throws. Pass `{ allowPlaintext: true }` only for migration windows
+ * where legacy plaintext rows may still exist alongside encrypted ones.
  */
 
-import type { Knot as KnotType } from '../knot.js';
-
-export async function seal(knot: KnotType, tenantId: string, plaintext: string): Promise<string> {
+export async function seal(knot: Knot, tenantId: string, plaintext: string): Promise<string> {
   return knot.encrypt(tenantId, plaintext);
 }
 
-export async function reveal(knot: KnotType, tenantId: string, envelope: string | null | undefined): Promise<string | null> {
+export interface RevealOptions {
+  /**
+   * If true, return non-envelope input as-is instead of throwing.
+   * Intended for migration windows where some rows are still plaintext.
+   * NEVER enable in normal production — it defeats strict mode.
+   * Default: false (fail-closed).
+   */
+  allowPlaintext?: boolean;
+}
+
+export async function reveal(
+  knot: Knot,
+  tenantId: string,
+  envelope: string | null | undefined,
+  opts: RevealOptions = {}
+): Promise<string | null> {
   if (envelope == null) return null;
-  if (!isEnvelope(envelope)) return envelope;
+  if (opts.allowPlaintext) {
+    const { isEnvelope } = await import('../envelope.js');
+    if (!isEnvelope(envelope)) return envelope;
+  }
   return knot.decrypt(tenantId, envelope);
 }
 
@@ -42,24 +61,27 @@ export interface RevealConfig {
 }
 
 export async function revealRows<T extends Record<string, unknown>>(
-  knot: KnotType,
+  knot: Knot,
   rows: T[],
-  cfg: RevealConfig
+  cfg: RevealConfig,
+  opts: RevealOptions = {}
 ): Promise<T[]> {
+  const { isEnvelope } = await import('../envelope.js');
   return Promise.all(
     rows.map(async (row) => {
       const tenantId = row[cfg.tenantIdColumn];
-      if (typeof tenantId !== 'string') return row;
+      if (typeof tenantId !== 'string' || tenantId.length === 0) {
+        throw new Error(
+          `knot/drizzle: row is missing tenant id on column "${cfg.tenantIdColumn}"`
+        );
+      }
       const out: Record<string, unknown> = { ...row };
       for (const f of cfg.fields) {
         const v = out[f];
-        if (typeof v === 'string' && isEnvelope(v)) {
-          try {
-            out[f] = await knot.decrypt(tenantId, v);
-          } catch {
-            // leave as-is on failure
-          }
-        }
+        if (v == null) continue;
+        if (typeof v !== 'string') continue;
+        if (opts.allowPlaintext && !isEnvelope(v)) continue;
+        out[f] = await knot.decrypt(tenantId, v);
       }
       return out as T;
     })
@@ -67,7 +89,7 @@ export async function revealRows<T extends Record<string, unknown>>(
 }
 
 export async function sealRow<T extends Record<string, unknown>>(
-  knot: KnotType,
+  knot: Knot,
   row: T,
   cfg: RevealConfig
 ): Promise<T> {
@@ -80,9 +102,11 @@ export async function sealRow<T extends Record<string, unknown>>(
   const out: Record<string, unknown> = { ...row };
   for (const f of cfg.fields) {
     const v = out[f];
-    if (typeof v === 'string' && v.length > 0 && !isEnvelope(v)) {
-      out[f] = await knot.encrypt(tenantId, v);
-    }
+    if (v == null) continue;
+    if (typeof v !== 'string' || v.length === 0) continue;
+    // Always encrypt. No prefix-based skip: a plaintext value happening to
+    // start with "k1." must NOT bypass encryption.
+    out[f] = await knot.encrypt(tenantId, v);
   }
   return out as T;
 }

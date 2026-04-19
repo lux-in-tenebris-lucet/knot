@@ -115,6 +115,13 @@ const row = await prisma.apiKey.findFirst();
 console.log(row.value); // 'sk_live_abc'
 ```
 
+**Fail-closed by default.** The adapter always encrypts on write (a plaintext
+value starting with `k1.` does not bypass encryption) and raises on read when
+a configured field isn't a valid envelope, was tampered with, or was
+encrypted for a different tenant. Pass `allowPlaintextReads: true` only
+during a migration window where some rows are still plaintext — never in
+normal production.
+
 ## Drizzle
 
 ```ts
@@ -130,6 +137,10 @@ const rows = await revealRows(knot, await db.select().from(apiKeys), {
   fields: ['value'],
 });
 ```
+
+Same fail-closed semantics as the Prisma adapter. Pass
+`{ allowPlaintext: true }` to `reveal()` / `revealRows()` only during a
+migration window.
 
 ## Blind index (equality lookup)
 

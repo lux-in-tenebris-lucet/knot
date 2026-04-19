@@ -28,6 +28,13 @@ You can keep your existing cryptr key around for the decrypt-only phase.
 
 ### Step 2 — introduce knot alongside cryptr
 
+> **Migration flag:** if you're using the Prisma or Drizzle adapters during
+> the transition, pass `allowPlaintextReads: true` (Prisma) or
+> `{ allowPlaintext: true }` on `reveal()` / `revealRows()` (Drizzle). By
+> default the adapters are fail-closed and will refuse to return a
+> non-envelope value. Flip the flag off once the backfill is complete.
+
+
 ```ts
 import Cryptr from 'cryptr';
 import { Knot } from 'knot';

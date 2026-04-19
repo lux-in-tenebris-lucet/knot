@@ -1,5 +1,4 @@
 import type { Knot } from '../knot.js';
-import { isEnvelope } from '../envelope.js';
 
 export interface ModelConfig {
   /** Name of the column on this model that holds the tenant id (e.g. `organization_id`). */
@@ -12,6 +11,13 @@ export interface KnotPrismaOptions {
   knot: Knot;
   /** Map of model name → config. Model name matches Prisma model names (usually PascalCase). */
   models: Record<string, ModelConfig>;
+  /**
+   * If true, the adapter returns non-envelope values as-is on read instead of
+   * throwing. Intended only for migration windows where some rows are still
+   * plaintext. NEVER enable in normal production — it defeats strict mode.
+   * Default: false (fail-closed).
+   */
+  allowPlaintextReads?: boolean;
 }
 
 type AnyObj = Record<string, unknown>;
@@ -31,9 +37,14 @@ type AnyObj = Record<string, unknown>;
  *       ApiKey: { tenantIdColumn: 'organization_id', fields: ['value'] },
  *     },
  *   }));
+ *
+ * Fail-closed by default: a row whose "encrypted" field is plaintext, a row
+ * whose ciphertext was tampered with, or a row whose tenant id doesn't match
+ * the envelope's binding will raise on read rather than silently returning
+ * unverified data.
  */
 export function knotPrisma(opts: KnotPrismaOptions) {
-  const { knot, models } = opts;
+  const { knot, models, allowPlaintextReads = false } = opts;
 
   async function encryptRow(modelName: string, row: AnyObj): Promise<AnyObj> {
     const cfg = models[modelName];
@@ -47,9 +58,11 @@ export function knotPrisma(opts: KnotPrismaOptions) {
     const out: AnyObj = { ...row };
     for (const field of cfg.fields) {
       const v = out[field];
-      if (typeof v === 'string' && v.length > 0 && !isEnvelope(v)) {
-        out[field] = await knot.encrypt(tenantId, v);
-      }
+      if (v == null) continue;
+      if (typeof v !== 'string' || v.length === 0) continue;
+      // Always encrypt. No prefix-based skip: a plaintext value happening to
+      // start with "k1." must NOT bypass encryption.
+      out[field] = await knot.encrypt(tenantId, v);
     }
     return out;
   }
@@ -58,17 +71,21 @@ export function knotPrisma(opts: KnotPrismaOptions) {
     const cfg = models[modelName];
     if (!cfg) return row;
     const tenantId = row[cfg.tenantIdColumn];
-    if (typeof tenantId !== 'string') return row;
+    if (typeof tenantId !== 'string' || tenantId.length === 0) {
+      throw new Error(
+        `knot/prisma: model ${modelName} row is missing tenantId column "${cfg.tenantIdColumn}" on read`
+      );
+    }
+    const { isEnvelope } = await import('../envelope.js');
     const out: AnyObj = { ...row };
     for (const field of cfg.fields) {
       const v = out[field];
-      if (typeof v === 'string' && isEnvelope(v)) {
-        try {
-          out[field] = await knot.decrypt(tenantId, v);
-        } catch {
-          // leave field as-is on decrypt failure; caller decides policy
-        }
-      }
+      if (v == null) continue;
+      if (typeof v !== 'string') continue;
+      if (allowPlaintextReads && !isEnvelope(v)) continue;
+      // Fail-closed: any decrypt error (non-envelope, tampered ciphertext,
+      // tenant mismatch, unknown keyId) bubbles up to the caller.
+      out[field] = await knot.decrypt(tenantId, v);
     }
     return out;
   }
