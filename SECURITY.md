@@ -77,8 +77,11 @@ database so that partial breaches degrade gracefully.
   format. Future versions change the prefix (`k2.`), never the algorithm
   silently.
 - **Fail closed by default.** Strict mode rejects non-envelope input on
-  decrypt. You can explicitly opt out per call, but not per instance in
-  v0.1.
+  decrypt. It is configurable per `Knot` instance via the `strict: false`
+  constructor option; there is no per-call override. The ORM adapters
+  expose their own migration-only opt-out flags (`allowPlaintextReads`
+  for Prisma, `allowPlaintext` on `reveal()` / `revealRows()` for
+  Drizzle) which should be disabled once a backfill is complete.
 
 ## Dependencies
 
