@@ -1,0 +1,87 @@
+{
+  "name": "knot",
+  "version": "0.1.0",
+  "description": "Per-tenant encryption for multi-tenant SaaS. HKDF-derived keys, AES-256-GCM, no infra.",
+  "keywords": [
+    "encryption",
+    "multi-tenant",
+    "per-tenant",
+    "hkdf",
+    "aes-gcm",
+    "envelope-encryption",
+    "saas",
+    "tenant-isolation",
+    "typescript",
+    "edge"
+  ],
+  "homepage": "https://github.com/lux-in-tenebris-lucet/knot",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lux-in-tenebris-lucet/knot.git"
+  },
+  "bugs": "https://github.com/lux-in-tenebris-lucet/knot/issues",
+  "license": "MIT",
+  "author": "Abhilaksh Sharma",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./prisma": {
+      "types": "./dist/prisma/index.d.ts",
+      "import": "./dist/prisma/index.js",
+      "require": "./dist/prisma/index.cjs"
+    },
+    "./drizzle": {
+      "types": "./dist/drizzle/index.d.ts",
+      "import": "./dist/drizzle/index.js",
+      "require": "./dist/drizzle/index.cjs"
+    }
+  },
+  "bin": {
+    "knot": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "fast-check": "^3.23.0",
+    "tsup": "^8.3.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  },
+  "peerDependencies": {
+    "@prisma/client": ">=5.0.0",
+    "drizzle-orm": ">=0.30.0"
+  },
+  "peerDependenciesMeta": {
+    "@prisma/client": {
+      "optional": true
+    },
+    "drizzle-orm": {
+      "optional": true
+    }
+  }
+}

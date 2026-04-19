@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.vitest-cache/
+.turbo/
+*.tsbuildinfo
+
+# Launch drafts — keep private until you're ready to post
+launch/
