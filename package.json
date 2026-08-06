@@ -1,25 +1,27 @@
 {
-  "name": "knot",
+  "name": "knot-tenant-encryption",
   "version": "0.1.2",
-  "description": "Per-tenant encryption for multi-tenant SaaS. HKDF-derived keys, AES-256-GCM, no infra.",
+  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma & Drizzle adapters. Zero dependencies, no KMS required.",
   "keywords": [
     "encryption",
     "multi-tenant",
+    "tenant",
     "per-tenant",
+    "field-level-encryption",
+    "prisma",
+    "drizzle",
+    "saas",
     "hkdf",
     "aes-gcm",
-    "envelope-encryption",
-    "saas",
-    "tenant-isolation",
-    "typescript",
-    "edge"
+    "blind-index",
+    "typescript"
   ],
-  "homepage": "https://github.com/lux-in-tenebris-lucet/knot",
+  "homepage": "https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lux-in-tenebris-lucet/knot.git"
+    "url": "https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption.git"
   },
-  "bugs": "https://github.com/lux-in-tenebris-lucet/knot/issues",
+  "bugs": "https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption/issues",
   "license": "MIT",
   "author": "Abhilaksh Sharma",
   "type": "module",

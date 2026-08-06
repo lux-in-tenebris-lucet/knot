@@ -1,17 +1,23 @@
-# knot
+# Knot — per-tenant field-level encryption for multi-tenant SaaS
 
-> Per-tenant encryption for multi-tenant SaaS. No KMS. No infra.
+> No KMS required. No infra to stand up.
 
-knot is a TypeScript library for encrypting customer data in multi-tenant SaaS.
-One master key in your environment; per-tenant keys derived via HKDF-SHA-256;
-AES-256-GCM under a versioned envelope format. A DB leak alone yields ciphertext —
-an attacker still needs the master key *and* must derive each tenant's key individually.
+Knot is a TypeScript library for **per-tenant encryption** in **multi-tenant SaaS**
+applications. It gives you **field-level encryption** with per-tenant keys
+derived via HKDF-SHA-256 from a single master key, sealed with AES-256-GCM
+under a versioned envelope format — with **Prisma** and **Drizzle** adapters
+so encryption happens at the ORM boundary instead of scattered through your
+codebase. **No KMS required**: no per-tenant keys to provision in a vendor
+console, no hosted key-management bill, no infra beyond an environment
+variable.
 
-Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma and
-Drizzle adapters.
+A DB leak alone yields ciphertext — an attacker still needs the master key
+*and* must derive each tenant's key individually.
+
+Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge.
 
 ```ts
-import { Knot } from 'knot';
+import { Knot } from 'knot-tenant-encryption';
 
 const knot = Knot.fromEnv();
 
@@ -35,13 +41,15 @@ Vault cluster to run.
 ## Install
 
 ```sh
-npm install knot
+npm install knot-tenant-encryption
 ```
 
 ## Quickstart
 
+### Core
+
 ```ts
-import { Knot } from 'knot';
+import { Knot } from 'knot-tenant-encryption';
 
 // Generate a master key once: `npx knot generate-key`
 // Store it as MASTER_KEY in your environment.
@@ -56,17 +64,79 @@ const row = await db.query.apiKeys.findFirst();
 const plain = await knot.decrypt(row.orgId, row.value);
 ```
 
+### Prisma
+
+```ts
+import { PrismaClient } from '@prisma/client';
+import { Knot } from 'knot-tenant-encryption';
+import { knotPrisma } from 'knot-tenant-encryption/prisma';
+
+const knot = Knot.fromEnv();
+const prisma = new PrismaClient().$extends(knotPrisma({
+  knot,
+  models: {
+    ApiKey: { tenantIdColumn: 'organizationId', fields: ['value'] },
+  },
+}));
+
+// Auto-encrypts on create/update, auto-decrypts on read.
+await prisma.apiKey.create({ data: { organizationId: org.id, value: 'sk_live_abc' } });
+const row = await prisma.apiKey.findFirst();
+console.log(row.value); // 'sk_live_abc'
+```
+
+### Drizzle
+
+```ts
+import { seal, revealRows } from 'knot-tenant-encryption/drizzle';
+
+await db.insert(apiKeys).values({
+  organizationId: org.id,
+  value: await seal(knot, org.id, 'sk_live_abc'),
+});
+
+const rows = await revealRows(knot, await db.select().from(apiKeys), {
+  tenantIdColumn: 'organizationId',
+  fields: ['value'],
+});
+```
+
+## How it compares
+
+| | Key model | Infra required | Notes |
+|---|---|---|---|
+| **Knot** | Per-tenant, HKDF-derived from one master key | None — just an env var | Zero dependencies, ORM adapters, self-hosted |
+| [prisma-field-encryption](https://github.com/47ng/prisma-field-encryption) / [@47ng/cloak](https://github.com/47ng/cloak) | Single static key for *all* tenants | None | Field-level encryption, but a DB leak + key leak exposes every tenant at once — no per-tenant isolation |
+| [CipherStash Protect.js](https://github.com/cipherstash/protectjs) | Per-tenant keys | Hosted KMS (CipherStash) | Strong isolation, but ties you to a commercial hosted key-management service |
+| [IronCore SaaS Shield](https://ironcorelabs.com/products/saas-shield/) | Per-tenant keys | Hosted KMS (IronCore) | Same tradeoff — per-tenant isolation via a commercial hosted KMS, not self-hosted |
+
+Knot's niche: per-tenant key isolation *without* handing key management to a
+vendor. That's a smaller trust surface for some teams and a worse fit for
+others — see the threat model below.
+
 ## Threat model
 
 Knot protects against **one-factor leaks**: if only your database leaks, the
 attacker sees per-tenant ciphertext and cannot derive plaintext without the
 master key. If only the master key leaks, the attacker has nothing without
-the DB.
+the DB. Because each tenant's key is independently derived, a leak also
+**limits cross-tenant blast radius** — an attacker who compromises one
+tenant's data doesn't automatically get every other tenant's, unless they
+also have the master key and target each tenant individually.
 
 If *both* leak, the attacker must still derive each tenant's wrap key
 individually (HKDF-SHA-256) and unwrap each DEK. This is linear overhead that
 slows bulk exfiltration and forces per-tenant targeting — not a cryptographic
 barrier.
+
+**Knot does not protect against a compromised app server.** The master key
+lives in your application's environment, so any attacker with code execution
+or environment access in that environment can read it directly and decrypt
+everything, the same as any envelope-encryption scheme without a remote KMS.
+If your threat model includes a compromised app server, you need a hosted KMS
+or HSM that keeps the key material out of your application process — Knot
+trades that protection for having no external key-management infrastructure
+to run.
 
 **Out of scope:**
 - Timing side-channels in your application layer
@@ -94,26 +164,7 @@ const knot = new Knot({
 const rewrapped = await knot.rewrap(row.tenantId, row.ciphertext);
 ```
 
-## Prisma
-
-```ts
-import { PrismaClient } from '@prisma/client';
-import { Knot } from 'knot';
-import { knotPrisma } from 'knot/prisma';
-
-const knot = Knot.fromEnv();
-const prisma = new PrismaClient().$extends(knotPrisma({
-  knot,
-  models: {
-    ApiKey: { tenantIdColumn: 'organizationId', fields: ['value'] },
-  },
-}));
-
-// Auto-encrypts on create/update, auto-decrypts on read.
-await prisma.apiKey.create({ data: { organizationId: org.id, value: 'sk_live_abc' } });
-const row = await prisma.apiKey.findFirst();
-console.log(row.value); // 'sk_live_abc'
-```
+## Prisma adapter details
 
 **Fail-closed by default.** The adapter always encrypts on write (a plaintext
 value starting with `k1.` does not bypass encryption) and raises on read when
@@ -122,21 +173,7 @@ encrypted for a different tenant. Pass `allowPlaintextReads: true` only
 during a migration window where some rows are still plaintext — never in
 normal production.
 
-## Drizzle
-
-```ts
-import { seal, revealRows } from 'knot/drizzle';
-
-await db.insert(apiKeys).values({
-  organizationId: org.id,
-  value: await seal(knot, org.id, 'sk_live_abc'),
-});
-
-const rows = await revealRows(knot, await db.select().from(apiKeys), {
-  tenantIdColumn: 'organizationId',
-  fields: ['value'],
-});
-```
+## Drizzle adapter details
 
 Same fail-closed semantics as the Prisma adapter. Pass
 `{ allowPlaintext: true }` to `reveal()` / `revealRows()` only during a
@@ -148,7 +185,7 @@ Deterministic HMAC per tenant, so you can `WHERE email_index = ?` without
 decrypting the whole table:
 
 ```ts
-import { BlindIndex } from 'knot';
+import { BlindIndex } from 'knot-tenant-encryption';
 
 const bi = new BlindIndex({ key: process.env.MASTER_KEY! });
 
