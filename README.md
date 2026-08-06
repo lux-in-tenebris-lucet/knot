@@ -6,18 +6,19 @@ Knot is a TypeScript library for **per-tenant encryption** in **multi-tenant Saa
 applications. It gives you **field-level encryption** with per-tenant keys
 derived via HKDF-SHA-256 from a single master key, sealed with AES-256-GCM
 under a versioned envelope format — with **Prisma**, **Drizzle**, **Kysely**,
-and **TypeORM** adapters so encryption happens at the ORM boundary instead of scattered through your
-codebase. **No KMS required**: no per-tenant keys to provision in a vendor
-console, no hosted key-management bill, no infra beyond an environment
-variable. If you already run AWS KMS, Vault, or Infisical, Knot can pull the
-*one* master key from there instead — see
+**Mongoose**, and **TypeORM** adapters so encryption happens at the
+ORM/ODM boundary instead of scattered through your codebase. **No KMS
+required**: no per-tenant keys to provision in a vendor console, no hosted
+key-management bill, no infra beyond an environment variable. If you
+already run AWS KMS, Vault, or Infisical, Knot can pull the *one* master
+key from there instead — see
 [Master key providers](#master-key-providers).
 
 A DB leak alone yields ciphertext — an attacker still needs the master key
 *and* must derive each tenant's key individually.
 
 Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma,
-Drizzle, Kysely, and TypeORM adapters, plus a NestJS integration.
+Drizzle, Kysely, Mongoose, and TypeORM adapters, plus a NestJS integration.
 
 ```ts
 import { Knot } from 'knot-tenant-encryption';
@@ -133,6 +134,44 @@ const row = await db.selectFrom('apiKeys').selectAll().executeTakeFirst();
 console.log(row.value); // 'sk_live_abc'
 ```
 
+### Mongoose
+
+```ts
+import mongoose, { Schema } from 'mongoose';
+import { Knot } from 'knot-tenant-encryption';
+import { knotMongoose } from 'knot-tenant-encryption/mongoose';
+
+const knot = Knot.fromEnv();
+
+const apiKeySchema = new Schema({
+  organizationId: String,
+  apiKey: String,
+  apiKeyIndex: String, // sibling blind-index field — see below
+});
+
+apiKeySchema.plugin(knotMongoose, {
+  knot,
+  tenantIdColumn: 'organizationId',
+  fields: ['apiKey'],
+  blindIndex: {
+    key: process.env.BLIND_INDEX_KEY!,
+    fields: { apiKey: 'apiKeyIndex' },
+  },
+});
+
+const ApiKey = mongoose.model('ApiKey', apiKeySchema);
+
+// Auto-encrypts on save, auto-decrypts on read.
+const doc = await ApiKey.create({ organizationId: org.id, apiKey: 'sk_live_abc' });
+console.log(doc.apiKey); // 'sk_live_abc'
+
+const found = await ApiKey.findOne({ organizationId: org.id });
+console.log(found.apiKey); // 'sk_live_abc'
+
+// Equality lookup via the blind index, without decrypting the table:
+const found2 = await (ApiKey as any).findOneByKnotIndex('apiKey', org.id, 'sk_live_abc');
+```
+
 ### TypeORM
 
 ```ts
@@ -189,6 +228,7 @@ await this.knot.encrypt(customer.stripeApiKey); // knot: KnotService
 |---|---|---|---|
 | **Knot** | Per-tenant, HKDF-derived from one master key | None — just an env var (KMS/Vault/Infisical optional) | Zero dependencies, ORM adapters, self-hosted |
 | [prisma-field-encryption](https://github.com/47ng/prisma-field-encryption) / [@47ng/cloak](https://github.com/47ng/cloak) | Single static key for *all* tenants | None | Field-level encryption, but a DB leak + key leak exposes every tenant at once — no per-tenant isolation |
+| [mongoose-field-encryption](https://github.com/AlexanderZaytsev/mongoose-field-encryption) | Single static key for *all* tenants | None | Same tradeoff as prisma-field-encryption, for Mongoose: one key encrypts every tenant's data, so a key leak unlocks everyone at once |
 | [CipherStash Protect.js](https://github.com/cipherstash/protectjs) | Per-tenant keys | Hosted KMS (CipherStash) | Strong isolation, but ties you to a commercial hosted key-management service |
 | [IronCore SaaS Shield](https://ironcorelabs.com/products/saas-shield/) | Per-tenant keys | Hosted KMS (IronCore) | Same tradeoff — per-tenant isolation via a commercial hosted KMS, not self-hosted |
 
@@ -391,6 +431,60 @@ joined rows manually with `knot.decrypt()`. Only plain literal values
 passed to `.values()` / `.set()` are checked; raw `sql` expressions,
 subqueries, or column references bypass the seal guard. `INSERT ...
 SELECT` isn't intercepted.
+
+## Mongoose adapter details
+
+`knotMongoose` is a schema plugin (`schema.plugin(knotMongoose, config)`),
+not a global client wrapper — apply it per schema. Same fail-closed
+semantics as the other adapters. Unlike
+[mongoose-field-encryption](https://github.com/AlexanderZaytsev/mongoose-field-encryption),
+keys are derived **per tenant** via HKDF, not a single static key shared
+across every document in the collection.
+
+**Tenant id resolution** is checked in this order:
+1. An explicit context override — `.setOptions({ knotTenantId })` on a
+   query, or `doc.$locals.knotTenantId` on a document.
+2. The configured `tenantIdColumn`, read from the document, the query
+   filter, or the update payload.
+
+**Known sharp edges:**
+- `updateOne`, `updateMany`, `findOneAndUpdate`, `findOneAndReplace`, and
+  `replaceOne` are intercepted (their top-level and `$set` fields get
+  encrypted). `Model.collection.*` (the raw driver), `bulkWrite`, and
+  `insertMany` are **not** — Mongoose runs no schema middleware for those at
+  all. Route writes through the intercepted methods, or call
+  `knot.encrypt()` yourself first.
+- `.lean()` skips document hydration, so results never pass through `init`.
+  The adapter decrypts lean results directly from the same query hooks it
+  uses for hydrated documents, so this is handled — call it out here
+  because it's the most common way a naive field-encryption plugin quietly
+  leaks ciphertext to callers.
+- Decryption deliberately does **not** happen in `post('init')`: Mongoose
+  documents that `init` hooks are always synchronous, so a Promise returned
+  from one is discarded rather than awaited. Async decryption there would
+  race the caller. Reads are decrypted from `post('find')` /
+  `post('findOne')` / `post('findOneAndUpdate')` / `post('findOneAndDelete')`
+  / `post('findOneAndReplace')` instead, which are real, awaited async hooks.
+
+**Blind index equality lookup** — the query helper takes an
+already-computed index value rather than raw plaintext, since computing the
+HMAC needs Web Crypto (inherently async) while Mongoose query helpers must
+return synchronously to stay chainable:
+
+```ts
+const computed = await ApiKey.computeKnotIndex('apiKey', org.id, 'sk_live_abc');
+const rows = await ApiKey.find().whereKnotIndex('apiKey', computed);
+
+// or, for the common case, the one-call convenience statics:
+const row = await ApiKey.findOneByKnotIndex('apiKey', org.id, 'sk_live_abc');
+const rows2 = await ApiKey.findByKnotIndex('apiKey', org.id, 'sk_live_abc');
+```
+
+Plugin-injected statics and query helpers aren't visible to TypeScript
+through `mongoose.model()`'s return type — that's a general limitation of
+how Mongoose plugins interact with generics, not specific to this adapter.
+Either cast (`(ApiKey as any).findOneByKnotIndex(...)`) or declare them on
+your own model type.
 
 ## TypeORM adapter details
 

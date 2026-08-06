@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Mongoose adapter (`knot-tenant-encryption/mongoose`): a schema plugin
+  (`schema.plugin(knotMongoose, config)`) that encrypts configured paths on
+  save/update, decrypts on read, and maintains sibling blind-index fields
+  for equality lookups. Same fail-closed semantics as the Prisma/Drizzle
+  adapters. `mongoose` is an optional peer dependency; the core package
+  stays zero-runtime-dependency (the adapter only imports Mongoose's types,
+  erased at compile time).
+
 ## [0.2.0]
 
 ### Added
