@@ -7,8 +7,8 @@ One master key in your environment; per-tenant keys derived via HKDF-SHA-256;
 AES-256-GCM under a versioned envelope format. A DB leak alone yields ciphertext —
 an attacker still needs the master key *and* must derive each tenant's key individually.
 
-Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma and
-Drizzle adapters.
+Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma,
+Drizzle, and TypeORM adapters.
 
 ```ts
 import { Knot } from 'knot';
@@ -141,6 +141,112 @@ const rows = await revealRows(knot, await db.select().from(apiKeys), {
 Same fail-closed semantics as the Prisma adapter. Pass
 `{ allowPlaintext: true }` to `reveal()` / `revealRows()` only during a
 migration window.
+
+## TypeORM
+
+TypeORM's `ValueTransformer.to()`/`.from()` are synchronous and never see
+the tenant id — but knot's encryption is async (WebCrypto has no sync API)
+and needs a tenant id per call. Rather than force a broken sync transformer,
+`encryptedColumn()` is a **fail-closed guard**: it passes through values
+that are already knot envelopes and throws on anything else. The actual
+async encrypt/decrypt happens in an `EntitySubscriberInterface` registered
+on your `DataSource`, which runs *before* column transformers, is allowed
+to be async, and receives the full entity — so it has the tenant id.
+
+```ts
+import { DataSource } from 'typeorm';
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+import { Knot } from 'knot';
+import { encryptedColumn, createKnotSubscriber, runWithTenant } from 'knot/typeorm';
+
+const knot = Knot.fromEnv();
+
+@Entity()
+class ApiKey {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() organizationId!: string;
+  @Column({ transformer: encryptedColumn({ label: 'ApiKey.value' }) }) value!: string;
+}
+
+const dataSource = new DataSource({
+  type: 'postgres',
+  entities: [ApiKey],
+  subscribers: [
+    createKnotSubscriber({
+      knot,
+      entities: {
+        ApiKey: { tenantIdColumn: 'organizationId', fields: ['value'] },
+      },
+    }),
+  ],
+});
+
+// Wrap request/job-scoped DB work in runWithTenant() once, at your app
+// boundary (middleware, GraphQL context, queue handler):
+await runWithTenant(org.id, async () => {
+  const repo = dataSource.getRepository(ApiKey);
+  await repo.save({ organizationId: org.id, value: 'sk_live_abc' }); // auto-encrypts
+  const row = await repo.findOneBy({ id });
+  console.log(row.value); // 'sk_live_abc' — auto-decrypted
+});
+```
+
+**Why `runWithTenant` matters here, beyond convenience:** the subscriber
+cross-checks the ambient tenant id against each row's own tenant id column.
+If they don't match, it throws `TenantContextMismatchError` instead of
+decrypting — which catches a real bug class the Prisma/Drizzle adapters
+can't: a query that's missing its tenant-scoping `WHERE` clause and returns
+another tenant's row. Outside of `runWithTenant`, the subscriber falls back
+to trusting the row's own tenant id column, matching the Prisma/Drizzle
+adapters' behavior.
+
+**Coverage and escape hatches.** The subscriber covers the entity lifecycle:
+`repository.save()` (insert and update) and any `find*()` load. It does
+**not** cover `repository.update()` or a raw `QueryBuilder` update/insert —
+TypeORM does not run subscribers for those. Use the exported helpers instead:
+
+```ts
+import { encryptPartial, decryptRows } from 'knot/typeorm';
+
+const cfg = { tenantIdColumn: 'organizationId', fields: ['value'] };
+
+// Pre-encrypt before repository.update() / QueryBuilder writes:
+await repo.update({ id }, await encryptPartial(knot, org.id, cfg, { value: 'new-secret' }));
+
+// Decrypt raw QueryBuilder reads (.getRawMany()), which never produce real
+// entity instances and so never trigger afterLoad:
+const rows = await decryptRows(knot, cfg, await repo.createQueryBuilder().getRawMany());
+```
+
+**Blind index for equality lookups**, auto-populated by the subscriber
+(and by `encryptPartial()` for the escape-hatch path):
+
+```ts
+import { BlindIndex, createKnotSubscriber } from 'knot/typeorm';
+
+const emailIndex = new BlindIndex({ key: process.env.MASTER_KEY! });
+
+createKnotSubscriber({
+  knot,
+  entities: {
+    User: {
+      tenantIdColumn: 'organizationId',
+      fields: ['email'],
+      blindIndex: [{ sourceField: 'email', column: 'emailBlindIndex', index: emailIndex }],
+    },
+  },
+});
+
+// Query by blind index instead of decrypting the whole table:
+const hash = await emailIndex.compute(org.id, 'email', 'user@example.com');
+const user = await repo.findOneBy({ organizationId: org.id, emailBlindIndex: hash });
+```
+
+Same fail-closed semantics as the other adapters: a configured field that
+isn't a valid envelope, was tampered with, or was encrypted for a different
+tenant raises on read rather than returning unverified data. `typeorm` is
+an optional peer dependency — install it yourself; knot's core stays at
+zero runtime dependencies either way.
 
 ## Blind index (equality lookup)
 

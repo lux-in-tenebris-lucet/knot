@@ -1,6 +1,6 @@
 {
   "name": "knot",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Per-tenant encryption for multi-tenant SaaS. HKDF-derived keys, AES-256-GCM, no infra.",
   "keywords": [
     "encryption",
@@ -41,6 +41,11 @@
       "types": "./dist/drizzle/index.d.ts",
       "import": "./dist/drizzle/index.js",
       "require": "./dist/drizzle/index.cjs"
+    },
+    "./typeorm": {
+      "types": "./dist/typeorm/index.d.ts",
+      "import": "./dist/typeorm/index.js",
+      "require": "./dist/typeorm/index.cjs"
     }
   },
   "bin": {
@@ -74,13 +79,17 @@
   },
   "peerDependencies": {
     "@prisma/client": ">=5.0.0",
-    "drizzle-orm": ">=0.30.0"
+    "drizzle-orm": ">=0.30.0",
+    "typeorm": ">=0.3.0"
   },
   "peerDependenciesMeta": {
     "@prisma/client": {
       "optional": true
     },
     "drizzle-orm": {
+      "optional": true
+    },
+    "typeorm": {
       "optional": true
     }
   }
