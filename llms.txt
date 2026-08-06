@@ -1,6 +1,6 @@
 # knot-tenant-encryption
 
-> Per-tenant encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes for equality lookups, with Prisma and Drizzle adapters. No KMS, no infra.
+> Per-tenant encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes for equality lookups, with Prisma, Drizzle, Kysely, Mongoose, and TypeORM adapters plus a NestJS module. No KMS required (AWS KMS / Vault / Infisical optional).
 
 knot (npm package `knot-tenant-encryption`) is a zero-runtime-dependency
 TypeScript library for encrypting customer data in multi-tenant SaaS
@@ -13,16 +13,22 @@ envelope format may change before v1.
 
 ## Docs
 
-- [README](./README.md): Quickstart, install, threat-model summary, key rotation, Prisma/Drizzle usage, blind index, compatibility table
+- [README](./README.md): Quickstart, install, threat-model summary, key rotation, all adapter usage, blind index, compatibility table
 - [AGENTS.md](./AGENTS.md): Terse, example-heavy reference for coding agents integrating knot — install, master-key generation, encrypt/decrypt per tenant, blind-index lookups, key rotation, common mistakes
-- [llms-full.txt](./llms-full.txt): Full flattened docs — complete API surface, envelope wire format, setup, key rotation, blind-index usage, Prisma and Drizzle adapter examples
-- [SECURITY.md](./SECURITY.md): Full threat model (what is/isn't protected against), design choices, vulnerability disclosure policy
+- [llms-full.txt](./llms-full.txt): Full flattened docs — complete API surface, envelope wire format, setup, key rotation, blind-index usage, every adapter example
+- [THREAT_MODEL.md](./THREAT_MODEL.md): Formal threat model — in scope, out of scope, assumptions
+- [SECURITY.md](./SECURITY.md): Design choices and vulnerability disclosure policy
 - [CHANGELOG.md](./CHANGELOG.md): Version history, including security-relevant fixes
 
 ## Adapters
 
-- Prisma (`knot-tenant-encryption/prisma`) — [README § Prisma](./README.md#prisma), [fail-closed details](./README.md#prisma-adapter-details): client extension, transparent encrypt-on-write / decrypt-on-read, fail-closed by default
-- Drizzle (`knot-tenant-encryption/drizzle`) — [README § Drizzle](./README.md#drizzle), [fail-closed details](./README.md#drizzle-adapter-details): explicit `seal` / `reveal` / `revealRows` / `sealRow` helpers at the query boundary
+- Prisma (`knot-tenant-encryption/prisma`) — [README § Prisma](./README.md#prisma), [details](./README.md#prisma-adapter-details): client extension, transparent encrypt-on-write / decrypt-on-read, fail-closed by default
+- Drizzle (`knot-tenant-encryption/drizzle`) — [README § Drizzle](./README.md#drizzle), [details](./README.md#drizzle-adapter-details): explicit `seal` / `reveal` / `revealRows` / `sealRow` helpers at the query boundary
+- Kysely (`knot-tenant-encryption/kysely`) — [README § Kysely](./README.md#kysely), [details](./README.md#kysely-adapter-details): `KyselyPlugin` transforming queries and results, with blind-index support
+- Mongoose (`knot-tenant-encryption/mongoose`) — [README § Mongoose](./README.md#mongoose), [details](./README.md#mongoose-adapter-details): schema plugin with encrypt-on-save / decrypt-on-read hooks and sibling blind-index paths
+- TypeORM (`knot-tenant-encryption/typeorm`) — [README § TypeORM](./README.md#typeorm), [details](./README.md#typeorm-adapter-details): `encryptedColumn` transformer + `createKnotSubscriber`, with an ambient tenant via `runWithTenant`
+- NestJS (`knot-tenant-encryption/nestjs`) — [README § NestJS](./README.md#nestjs), [details](./README.md#nestjs-adapter-details): `KnotModule.forRoot/forRootAsync`, injectable `KnotService`, `KnotTenantGuard`/`KnotTenantMiddleware` binding the ambient tenant
+- Master key providers (`knot-tenant-encryption/kms`) — [README § Master key providers](./README.md#master-key-providers): optional AWS KMS, HashiCorp Vault, and Infisical backends for the *one* master key; per-tenant derivation still happens locally
 
 ## Guides
 

@@ -1,5 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable } from '@nestjs/common';
+import { currentTenantId, enterTenantId, runWithTenantId } from '../tenant-context.js';
 
 export interface KnotTenantStore {
   tenantId: string;
@@ -15,15 +15,17 @@ export interface KnotTenantStore {
  * request-scoped too, which is a real performance cost (a fresh DI subtree
  * per request). AsyncLocalStorage gives the same per-request isolation
  * without that cost.
+ *
+ * The storage itself lives in the shared core tenant context, so a tenant
+ * bound here is also visible to the `./typeorm` adapter's `getTenantId()`
+ * — the NestJS + TypeORM pairing works without binding the tenant twice.
  */
 @Injectable()
 export class KnotTenantContext {
-  readonly #storage = new AsyncLocalStorage<KnotTenantStore>();
-
   /** Runs `fn` with `tenantId` bound for its entire (async) call tree. */
   run<T>(tenantId: string, fn: () => T): T {
     assertTenantId(tenantId);
-    return this.#storage.run({ tenantId }, fn);
+    return runWithTenantId(tenantId, fn);
   }
 
   /**
@@ -36,25 +38,25 @@ export class KnotTenantContext {
    */
   set(tenantId: string): void {
     assertTenantId(tenantId);
-    this.#storage.enterWith({ tenantId });
+    enterTenantId(tenantId);
   }
 
   /** The active tenant id. Throws if no tenant context is bound. */
   get tenantId(): string {
-    const store = this.#storage.getStore();
-    if (!store) {
+    const tenantId = currentTenantId();
+    if (tenantId === undefined) {
       throw new Error(
         'knot/nestjs: no tenant context is active. Apply KnotTenantMiddleware or ' +
           'KnotTenantGuard to this route, or call KnotTenantContext.run()/set() manually ' +
           '(e.g. in a queue consumer) before using KnotService.'
       );
     }
-    return store.tenantId;
+    return tenantId;
   }
 
   /** Same as `tenantId`, but returns null instead of throwing when unset. */
   get tenantIdOrNull(): string | null {
-    return this.#storage.getStore()?.tenantId ?? null;
+    return currentTenantId() ?? null;
   }
 }
 

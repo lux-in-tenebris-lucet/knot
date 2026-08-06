@@ -86,7 +86,9 @@
     "SECURITY.md",
     "THREAT_MODEL.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "llms.txt",
+    "llms-full.txt"
   ],
   "engines": {
     "node": ">=20"

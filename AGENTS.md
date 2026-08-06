@@ -15,7 +15,9 @@ npm install knot-tenant-encryption
 ```
 
 Optional peers, only if you use the matching adapter: `@prisma/client >=5.0.0`,
-`drizzle-orm >=0.30.0`.
+`drizzle-orm >=0.30.0`, `kysely >=0.27.0`, `mongoose >=7.0.0`,
+`typeorm >=0.3.0`, `@nestjs/common`/`@nestjs/core >=9.0.0`,
+`@aws-sdk/client-kms ^3` (only for the AWS KMS master-key provider).
 
 ## 1. Generate a master key
 
@@ -160,6 +162,110 @@ const rows = await revealRows(knot, await db.select().from(apiKeys), {
 Also available: `reveal(knot, tenantId, envelope, opts?)` for a single
 value, `sealRow(knot, row, cfg)` for a single row object. Same fail-closed
 semantics as Prisma.
+
+## 8. Kysely adapter (`knot-tenant-encryption/kysely`)
+
+A `KyselyPlugin` decrypts on read. Writes must be sealed explicitly, because
+Kysely's query builder is synchronous and can't await inside `.values()`.
+
+```ts
+import { knotKysely, sealRow } from 'knot-tenant-encryption/kysely';
+
+const cfg = { tenantIdColumn: 'organizationId', fields: ['value'] };
+const db = new Kysely<DB>({
+  dialect,
+  plugins: [knotKysely({ knot, tables: { apiKeys: cfg } })],
+});
+
+await db.insertInto('apiKeys')
+  .values(await sealRow(knot, { organizationId: org.id, value: 'sk_live_abc' }, cfg) as any)
+  .execute();
+
+const row = await db.selectFrom('apiKeys').selectAll().executeTakeFirst();
+row.value; // 'sk_live_abc' — decrypted by the plugin
+```
+
+## 9. Mongoose adapter (`knot-tenant-encryption/mongoose`)
+
+Schema plugin: encrypts on save, decrypts on read, maintains sibling
+blind-index paths.
+
+```ts
+import { knotMongoose } from 'knot-tenant-encryption/mongoose';
+
+apiKeySchema.plugin(knotMongoose, {
+  knot,
+  tenantIdColumn: 'organizationId',
+  fields: ['apiKey'],
+  blindIndex: { key: process.env.BLIND_INDEX_KEY!, fields: { apiKey: 'apiKeyIndex' } },
+});
+
+// Equality lookup without decrypting the collection:
+await (ApiKey as any).findOneByKnotIndex('apiKey', org.id, 'sk_live_abc');
+```
+
+Declare the sibling index path (`apiKeyIndex: String`) in the schema.
+
+## 10. TypeORM adapter (`knot-tenant-encryption/typeorm`)
+
+`encryptedColumn()` marks the column; `createKnotSubscriber()` does the
+actual crypto; `runWithTenant()` binds the ambient tenant.
+
+```ts
+import { encryptedColumn, createKnotSubscriber, runWithTenant } from 'knot-tenant-encryption/typeorm';
+
+@Column({ transformer: encryptedColumn({ label: 'ApiKey.value' }) }) value!: string;
+
+// subscribers: [createKnotSubscriber({ knot, entities: { ApiKey: { tenantIdColumn: 'organizationId', fields: ['value'] } } })]
+
+await runWithTenant(org.id, async () => {
+  await repo.save({ organizationId: org.id, value: 'sk_live_abc' });
+});
+```
+
+`runWithTenant` isn't just convenience: the subscriber cross-checks the
+ambient tenant against each row's own tenant id, so a query that forgets its
+tenant filter fails loudly instead of decrypting under the wrong key.
+
+## 11. NestJS module (`knot-tenant-encryption/nestjs`)
+
+```ts
+import { KnotModule, KnotTenantMiddleware, KnotService } from 'knot-tenant-encryption/nestjs';
+
+@Module({ imports: [KnotModule.forRoot({ knot: { key: process.env.MASTER_KEY! } })] })
+export class AppModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(KnotTenantMiddleware).forRoutes('*');
+  }
+}
+
+// KnotService reads the tenant from the request — no tenantId argument.
+await this.knot.encrypt(customer.stripeApiKey);
+```
+
+`KnotModule.forRootAsync()` exists for config injection. **NestJS + TypeORM:**
+both share one underlying tenant context, so a tenant bound by
+`KnotTenantMiddleware`/`KnotTenantGuard` is already visible to the TypeORM
+subscriber — don't bind it twice.
+
+## 12. Master key providers (`knot-tenant-encryption/kms`) — optional
+
+The default is an env var. If you already run a KMS, it can hold the *one*
+master key instead; per-tenant derivation still happens locally, so this
+changes where the master key lives, not the security model.
+
+```ts
+import { AwsKmsMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+const knot = await Knot.fromProvider(new AwsKmsMasterKeyProvider({ /* ... */ }));
+```
+
+Note it's the static `await Knot.fromProvider(...)`, not a constructor
+option. The provider is resolved once at startup, so no KMS call sits in
+your per-request encrypt/decrypt path.
+
+Also `VaultMasterKeyProvider` and `InfisicalMasterKeyProvider`. Each SDK is
+an optional peer dep, loaded lazily — the core stays dependency-free.
 
 ## Common mistakes
 

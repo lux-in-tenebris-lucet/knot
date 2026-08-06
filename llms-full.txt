@@ -1,8 +1,9 @@
 # knot-tenant-encryption — full reference
 
 > Per-tenant encryption for multi-tenant SaaS. HKDF-derived tenant keys,
-> AES-256-GCM, blind indexes for equality lookups. Prisma and Drizzle
-> adapters. Zero runtime dependencies, no KMS required.
+> AES-256-GCM, blind indexes for equality lookups. Prisma, Drizzle, Kysely,
+> Mongoose, and TypeORM adapters plus a NestJS module. Zero runtime
+> dependencies. No KMS required (AWS KMS / Vault / Infisical optional).
 
 Pre-1.0. API and envelope format (`k1.`) may change before v1. This document
 is a flattened, complete reference generated from the actual exported API —
@@ -39,12 +40,18 @@ See § 9 for the full threat model.
 npm install knot-tenant-encryption
 ```
 
-Peer dependencies (both optional, only needed if you use the matching
+Peer dependencies (all optional, only needed if you use the matching
 adapter):
 
 ```
-@prisma/client >=5.0.0   (optional)
-drizzle-orm    >=0.30.0  (optional)
+@prisma/client        >=5.0.0   (optional)
+drizzle-orm           >=0.30.0  (optional)
+kysely                >=0.27.0  (optional)
+mongoose              >=7.0.0   (optional)
+typeorm               >=0.3.0   (optional)
+@nestjs/common        >=9.0.0   (optional)
+@nestjs/core          >=9.0.0   (optional)
+@aws-sdk/client-kms   ^3.0.0    (optional — AWS KMS master-key provider only)
 ```
 
 Requires Node.js ≥ 20, or any runtime with Web Crypto (Bun ≥1.1, Deno ≥1.40,
@@ -268,7 +275,7 @@ All extend `KnotError` (which extends `Error`), each with a distinct `.name`:
   passed to `decrypt()`/`decryptBytes()` is not a valid envelope string.
 
 **Do not swallow these.** Every one of them signals either an integrity
-failure or a caller bug (see § 10, "fail-closed" mistakes). Catch narrowly if
+failure or a caller bug (see § 18, "fail-closed" mistakes). Catch narrowly if
 you need different handling per error type — they're distinct classes for
 exactly that reason.
 
@@ -395,7 +402,7 @@ you understand the birthday-bound tradeoff for your row count; the default
   it would decrypt "successfully" (with plausible-looking but wrong
   plaintext). Pass `{ aad: fieldName }` or `{ aad: \`${field}:${rowId}\` }`
   on both encrypt and decrypt to close this. The ORM adapters expose
-  `aadFor` for this (§ 11–12).
+  `aadFor` for this (§ 10–15).
 - **Freshness/rollback.** No timestamp or sequence number in the envelope;
   an attacker with DB write access can restore an old ciphertext value.
   Handle at the application layer if this matters (audit log, version
@@ -479,7 +486,7 @@ a potentially multi-tenant result set.
 
 `allowPlaintextReads: true` makes reads return non-envelope values as-is
 instead of throwing. **Migration-only** — never enable in steady-state
-production; see § 13.
+production; see § 18.
 
 **Known limitation:** nested relation writes are not intercepted. A call
 like `prisma.organization.create({ data: { apiKeys: { create: [...] } } })`
@@ -514,7 +521,7 @@ await db.insert(apiKeys).values({
 
 ```ts
 interface RevealOptions {
-  allowPlaintext?: boolean; // default false — migration-only, see § 13
+  allowPlaintext?: boolean; // default false — migration-only, see § 18
 }
 async function reveal(
   knot: Knot,
@@ -567,11 +574,193 @@ strings, including empty strings" behavior as the Prisma adapter's write
 path.
 
 Same fail-closed semantics throughout: pass `{ allowPlaintext: true }` to
-`reveal()` / `revealRows()` only during a migration window (§ 13).
+`reveal()` / `revealRows()` only during a migration window (§ 18).
 
 ---
 
-## 12. CLI
+## 12. Kysely adapter (`knot-tenant-encryption/kysely`)
+
+### `knotKysely(opts): KyselyPlugin`
+
+A Kysely plugin that decrypts configured columns on read. Register it in
+`plugins: [...]` on the `Kysely` instance.
+
+```ts
+import { knotKysely, sealRow } from 'knot-tenant-encryption/kysely';
+
+const cfg = { tenantIdColumn: 'organizationId', fields: ['value'] };
+const db = new Kysely<DB>({ dialect, plugins: [knotKysely({ knot, tables: { apiKeys: cfg } })] });
+```
+
+`opts.tables` maps table name → `{ tenantIdColumn, fields, aadFor? }`.
+
+### Writes: `sealRow(knot, row, cfg): Promise<T>`
+
+Kysely's query builder is synchronous, so writes cannot be intercepted by a
+plugin — seal the row explicitly before `.values()`:
+
+```ts
+await db.insertInto('apiKeys')
+  .values(await sealRow(knot, { organizationId: org.id, value: 'sk_live_abc' }, cfg) as any)
+  .execute();
+```
+
+Reads need no ceremony — the plugin transforms result rows:
+
+```ts
+const row = await db.selectFrom('apiKeys').selectAll().executeTakeFirst();
+row.value; // 'sk_live_abc'
+```
+
+Blind-index columns are supported for equality lookups; same fail-closed
+semantics as the other adapters.
+
+---
+
+## 13. Mongoose adapter (`knot-tenant-encryption/mongoose`)
+
+### `schema.plugin(knotMongoose, opts)`
+
+Encrypts configured paths on save, decrypts on read, and maintains sibling
+blind-index paths.
+
+```ts
+import { knotMongoose } from 'knot-tenant-encryption/mongoose';
+
+apiKeySchema.plugin(knotMongoose, {
+  knot,
+  tenantIdColumn: 'organizationId',
+  fields: ['apiKey'],
+  blindIndex: { key: process.env.BLIND_INDEX_KEY!, fields: { apiKey: 'apiKeyIndex' } },
+});
+```
+
+Declare each sibling index path in the schema (`apiKeyIndex: String`).
+
+### `Model.findOneByKnotIndex(field, tenantId, value)`
+
+Static added by the plugin — computes the blind index for `value` and
+equality-matches it, so lookups never decrypt the collection:
+
+```ts
+await (ApiKey as any).findOneByKnotIndex('apiKey', org.id, 'sk_live_abc');
+```
+
+Unlike `mongoose-field-encryption`, keys are derived per tenant rather than
+one static key for the whole collection.
+
+---
+
+## 14. TypeORM adapter (`knot-tenant-encryption/typeorm`)
+
+Three pieces: a column transformer marks *what* is encrypted, a subscriber
+does the crypto, and an ambient tenant context supplies *whose* key.
+
+### `encryptedColumn(opts): ValueTransformer`
+
+```ts
+@Column({ transformer: encryptedColumn({ label: 'ApiKey.value' }) }) value!: string;
+```
+
+### `createKnotSubscriber(opts): EntitySubscriberInterface`
+
+```ts
+subscribers: [createKnotSubscriber({
+  knot,
+  entities: { ApiKey: { tenantIdColumn: 'organizationId', fields: ['value'] } },
+})]
+```
+
+### `runWithTenant(tenantId, fn)` / `getTenantId()` / `tryGetTenantId()`
+
+Binds the ambient tenant for an async call tree (AsyncLocalStorage), once
+per request or job at the app boundary:
+
+```ts
+app.use((req, res, next) => runWithTenant(req.tenantId, next));
+```
+
+This is a safety mechanism, not sugar: the subscriber cross-checks the
+ambient tenant against each row's own tenant id column, so a query missing
+its tenant filter throws `TenantContextMismatchError` instead of silently
+decrypting under the wrong tenant's key. Outside any binding,
+`getTenantId()` throws `MissingTenantContextError`.
+
+Also exported: `encryptPartial`, `decryptRows` for manual/query-builder paths.
+
+---
+
+## 15. NestJS module (`knot-tenant-encryption/nestjs`)
+
+### `KnotModule.forRoot(opts)` / `KnotModule.forRootAsync(opts)`
+
+```ts
+@Module({ imports: [KnotModule.forRoot({ knot: { key: process.env.MASTER_KEY! } })] })
+export class AppModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(KnotTenantMiddleware).forRoutes('*');
+  }
+}
+```
+
+`forRootAsync` supports `useFactory`/`inject` for config injection.
+
+### `KnotService`
+
+Injectable. Resolves the tenant from the ambient context, so calls take no
+`tenantId`:
+
+```ts
+await this.knot.encrypt(customer.stripeApiKey);
+```
+
+### `KnotTenantMiddleware` / `KnotTenantGuard` / `KnotTenantContext`
+
+Bind the tenant per request. `KnotTenantContext` is a singleton (not
+`REQUEST`-scoped, which would force the whole injection chain
+request-scoped); it exposes `run(tenantId, fn)`, `set(tenantId)`,
+`tenantId`, and `tenantIdOrNull`. `defaultTenantIdResolver` reads common
+request shapes and can be replaced.
+
+**NestJS + TypeORM:** both adapters share one underlying tenant context, so
+a tenant bound by the Nest middleware/guard is already visible to
+`getTenantId()` in the TypeORM subscriber. Bind it once, not twice.
+
+---
+
+## 16. Master key providers (`knot-tenant-encryption/kms`) — optional
+
+By default the single master key comes from an env var. A
+`MasterKeyProvider` can fetch it from a KMS instead. Per-tenant derivation
+still happens locally either way — this changes *where the master key
+lives*, not the security model, and is the on-ramp for teams that already
+run key management.
+
+### `Knot.fromProvider(provider, opts?): Promise<Knot>`
+
+```ts
+import { AwsKmsMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+const knot = await Knot.fromProvider(new AwsKmsMasterKeyProvider({ /* ... */ }));
+```
+
+Static and async — not a constructor option. The provider is resolved once
+at startup (all key versions fetched up front), so no KMS round-trip sits in
+the per-request encrypt/decrypt path.
+
+### Providers
+
+- `AwsKmsMasterKeyProvider` — peer dep `@aws-sdk/client-kms ^3`
+- `VaultMasterKeyProvider` — HashiCorp Vault over HTTP, fetch-based, no SDK
+- `InfisicalMasterKeyProvider` — fetch-based, no SDK
+
+Built-in, no KMS: `EnvMasterKeyProvider`, `StaticMasterKeyProvider` (exported
+from the package root). Every SDK is an optional peer dependency loaded
+lazily, so the core stays zero-runtime-dependency.
+
+---
+
+## 17. CLI
 
 ```
 npx knot <command>
@@ -587,7 +776,7 @@ npx knot generate-key > .env.master
 
 ---
 
-## 13. Common mistakes
+## 18. Common mistakes
 
 - **Reusing one key/tenantId across all tenants.** The entire point of knot
   is per-tenant key derivation — always pass the *real* tenant identifier
@@ -627,7 +816,7 @@ npx knot generate-key > .env.master
 
 ---
 
-## 14. Compatibility
+## 19. Compatibility
 
 | Runtime            | Supported |
 |---------------------|:---------:|
@@ -641,7 +830,7 @@ Pure Web Crypto under the hood. Zero runtime dependencies.
 
 ---
 
-## 15. Status
+## 20. Status
 
 Pre-1.0. The envelope format version (`k1`) is committed to stability once
 knot reaches 1.0; the JS/TS API surface may still change until then.
