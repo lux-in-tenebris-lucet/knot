@@ -1,20 +1,24 @@
 # Knot — per-tenant field-level encryption for multi-tenant SaaS
 
-> No KMS required. No infra to stand up.
+> No KMS required. KMS supported, if you already run one.
 
 Knot is a TypeScript library for **per-tenant encryption** in **multi-tenant SaaS**
 applications. It gives you **field-level encryption** with per-tenant keys
 derived via HKDF-SHA-256 from a single master key, sealed with AES-256-GCM
-under a versioned envelope format — with **Prisma**, **Drizzle**, and
-**Mongoose** adapters so encryption happens at the ORM/ODM boundary instead
-of scattered through your codebase. **No KMS required**: no per-tenant keys
-to provision in a vendor console, no hosted key-management bill, no infra
-beyond an environment variable.
+under a versioned envelope format — with **Prisma**, **Drizzle**,
+**Mongoose**, and **TypeORM** adapters so encryption happens at the
+ORM/ODM boundary instead of scattered through your codebase. **No KMS
+required**: no per-tenant keys to provision in a vendor console, no hosted
+key-management bill, no infra beyond an environment variable. If you
+already run AWS KMS, Vault, or Infisical, Knot can pull the *one* master
+key from there instead — see
+[Master key providers](#master-key-providers).
 
 A DB leak alone yields ciphertext — an attacker still needs the master key
 *and* must derive each tenant's key individually.
 
-Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge.
+Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma,
+Drizzle, Mongoose, and TypeORM adapters.
 
 ```ts
 import { Knot } from 'knot-tenant-encryption';
@@ -26,6 +30,10 @@ const plain  = await knot.decrypt(tenantId, sealed);
 ```
 
 **IMPORTANT:** Pre-1.0. API and envelope format may change before v1.
+
+**Using an AI coding agent?** See [AGENTS.md](./AGENTS.md) for a terse,
+example-heavy integration guide, or [llms-full.txt](./llms-full.txt) for the
+complete flattened API reference. [llms.txt](./llms.txt) indexes all docs.
 
 ## Why
 
@@ -139,11 +147,45 @@ console.log(found.apiKey); // 'sk_live_abc'
 const found2 = await (ApiKey as any).findOneByKnotIndex('apiKey', org.id, 'sk_live_abc');
 ```
 
+### TypeORM
+
+```ts
+import { Knot } from 'knot-tenant-encryption';
+import { encryptedColumn, createKnotSubscriber, runWithTenant } from 'knot-tenant-encryption/typeorm';
+
+const knot = Knot.fromEnv();
+
+@Entity()
+class ApiKey {
+  @Column() organizationId!: string;
+  @Column({ transformer: encryptedColumn({ label: 'ApiKey.value' }) }) value!: string;
+}
+
+const dataSource = new DataSource({
+  entities: [ApiKey],
+  subscribers: [
+    createKnotSubscriber({
+      knot,
+      entities: { ApiKey: { tenantIdColumn: 'organizationId', fields: ['value'] } },
+    }),
+  ],
+});
+
+// Auto-encrypts on save, auto-decrypts on find — see "TypeORM adapter
+// details" below for why runWithTenant() matters here.
+await runWithTenant(org.id, async () => {
+  const repo = dataSource.getRepository(ApiKey);
+  await repo.save({ organizationId: org.id, value: 'sk_live_abc' });
+  const row = await repo.findOneBy({ id });
+  console.log(row.value); // 'sk_live_abc'
+});
+```
+
 ## How it compares
 
 | | Key model | Infra required | Notes |
 |---|---|---|---|
-| **Knot** | Per-tenant, HKDF-derived from one master key | None — just an env var | Zero dependencies, ORM adapters, self-hosted |
+| **Knot** | Per-tenant, HKDF-derived from one master key | None — just an env var (KMS/Vault/Infisical optional) | Zero dependencies, ORM adapters, self-hosted |
 | [prisma-field-encryption](https://github.com/47ng/prisma-field-encryption) / [@47ng/cloak](https://github.com/47ng/cloak) | Single static key for *all* tenants | None | Field-level encryption, but a DB leak + key leak exposes every tenant at once — no per-tenant isolation |
 | [mongoose-field-encryption](https://github.com/AlexanderZaytsev/mongoose-field-encryption) | Single static key for *all* tenants | None | Same tradeoff as prisma-field-encryption, for Mongoose: one key encrypts every tenant's data, so a key leak unlocks everyone at once |
 | [CipherStash Protect.js](https://github.com/cipherstash/protectjs) | Per-tenant keys | Hosted KMS (CipherStash) | Strong isolation, but ties you to a commercial hosted key-management service |
@@ -183,7 +225,9 @@ to run.
 - Secret storage for the master key itself (use a secrets manager)
 - Hardware security modules
 
-See [SECURITY.md](./SECURITY.md) for the full model and disclosure policy.
+See [THREAT_MODEL.md](./THREAT_MODEL.md) for the full formal threat model
+(in-scope guarantees, out-of-scope scenarios, and the assumptions they rest
+on), and [SECURITY.md](./SECURITY.md) for the disclosure policy.
 
 ## Key rotation
 
@@ -202,6 +246,108 @@ const knot = new Knot({
 // Background job: rewrap one row at a time, no plaintext re-encryption needed.
 const rewrapped = await knot.rewrap(row.tenantId, row.ciphertext);
 ```
+
+## Master key providers
+
+Everything above assumes the master key lives in an environment variable
+(`Knot.fromEnv()`) or is passed in directly (`new Knot({ key })` /
+`new Knot({ keys, currentKeyId })`). That's still the default and requires no
+extra dependencies. `MasterKeyProvider` generalizes *where the master key
+material comes from*, so the same rotation model — multiple key ids, one
+`currentKeyId` for new writes, all of them decryptable — works whether the
+key sits in your environment or in a secrets manager you already run:
+
+```ts
+export interface MasterKeyProvider {
+  listKeyIds(): Promise<string[]>;
+  getCurrentKeyId(): Promise<string>;
+  getKeyMaterial(keyId: string): Promise<string | Uint8Array>;
+}
+```
+
+`Knot.fromProvider(provider)` resolves every key id a provider reports once,
+up front, and builds a regular `Knot` from the result — so a provider-backed
+`Knot` behaves exactly like one built from static `keys`.
+
+### Two deployment modes
+
+**Env master key (default).** `Knot.fromEnv()` / `EnvMasterKeyProvider` reads
+the master key from process env vars — one var per rotation version if you
+want multiple. Zero infrastructure, zero dependencies.
+
+**KMS-held master key (optional).** `knot-tenant-encryption/kms` ships three
+providers — `AwsKmsMasterKeyProvider`, `VaultMasterKeyProvider`,
+`InfisicalMasterKeyProvider` — that fetch the master key from AWS KMS,
+HashiCorp Vault, or Infisical instead of an env var:
+
+```ts
+import { Knot } from 'knot-tenant-encryption';
+import { AwsKmsMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+// ciphertextBlob is the master key, encrypted once with your CMK
+// (`kms:Encrypt`) — only the ciphertext needs to be stored anywhere.
+const provider = new AwsKmsMasterKeyProvider({
+  region: 'us-east-1',
+  keys: [{ id: 'v1', ciphertextBlob: process.env.KNOT_KMS_BLOB_V1! }],
+  currentKeyId: 'v1',
+});
+const knot = await Knot.fromProvider(provider);
+```
+
+```ts
+import { VaultMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+// KV v2 versioning maps directly onto Knot's key ids: each `vault kv put`
+// creates a new version, and old versions stay decryptable.
+const provider = new VaultMasterKeyProvider({
+  address: process.env.VAULT_ADDR!,
+  token: process.env.VAULT_TOKEN!,
+  path: 'knot/master-key',
+});
+```
+
+```ts
+import { InfisicalMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+// One Infisical secret name per rotation version, same pattern as
+// EnvMasterKeyProvider.
+const provider = new InfisicalMasterKeyProvider({
+  token: process.env.INFISICAL_TOKEN!,
+  projectId: process.env.INFISICAL_PROJECT_ID!,
+  environment: 'prod',
+  keys: { v1: 'MASTER_KEY_V1' },
+  currentKeyId: 'v1',
+});
+```
+
+**Why per-tenant derivation still happens locally either way.** None of these
+providers hand tenant data to KMS/Vault/Infisical, and none of them ask a
+remote service to do the AES-GCM sealing. They do exactly one thing: resolve
+the *one* master key's raw bytes. Every per-tenant key is still derived with
+local HKDF-SHA-256, and every encrypt/decrypt is still local AES-256-GCM —
+identical to the env-var mode, just sourced from a hardened secrets store
+instead of `process.env`. This keeps Knot's core zero-dependency and
+keeps the per-tenant isolation property (a DB leak alone still isn't enough)
+regardless of which mode you pick.
+
+Be precise about what a KMS-backed master key actually buys you: once
+`Knot.fromProvider()` resolves the key, it's held in memory for the process
+lifetime exactly like the env-var mode, so it doesn't change the "compromised
+app server" caveat in the [threat model](#threat-model) — an attacker with
+code execution in a running process can still read the resolved key from
+memory either way. What it *does* change is exposure at rest and over
+config/deploy pipelines: the value sitting in your environment or CI secrets
+is a KMS ciphertext blob or a Vault/Infisical token scoped to one secret,
+not the master key itself.
+
+### Optional dependencies
+
+`AwsKmsMasterKeyProvider` uses `@aws-sdk/client-kms`, loaded lazily and
+listed as an optional peer dependency — install it only if you use that
+provider (`npm install @aws-sdk/client-kms`). `VaultMasterKeyProvider` and
+`InfisicalMasterKeyProvider` are pure `fetch`, no SDK needed. The core
+package (`knot-tenant-encryption`) never imports any of `knot-tenant-encryption/kms`'s
+code and has zero runtime dependencies regardless of what you install.
 
 ## Prisma adapter details
 
@@ -272,6 +418,77 @@ how Mongoose plugins interact with generics, not specific to this adapter.
 Either cast (`(ApiKey as any).findOneByKnotIndex(...)`) or declare them on
 your own model type.
 
+## TypeORM adapter details
+
+TypeORM's `ValueTransformer.to()`/`.from()` are synchronous and never see
+the tenant id — but knot's encryption is async (WebCrypto has no sync API)
+and needs a tenant id per call. Rather than force a broken sync transformer,
+`encryptedColumn()` is a **fail-closed guard**: it passes through values
+that are already knot envelopes and throws on anything else. The actual
+async encrypt/decrypt happens in the `EntitySubscriberInterface` returned by
+`createKnotSubscriber()` and registered on your `DataSource`, which runs
+*before* column transformers, is allowed to be async, and receives the full
+entity — so it has the tenant id. Call `runWithTenant()` once per
+request/job at your app boundary (middleware, GraphQL context, queue
+handler) to make the ambient tenant available to it.
+
+**Why `runWithTenant` matters here, beyond convenience:** the subscriber
+cross-checks the ambient tenant id against each row's own tenant id column.
+If they don't match, it throws `TenantContextMismatchError` instead of
+decrypting — which catches a real bug class the Prisma/Drizzle adapters
+can't: a query that's missing its tenant-scoping `WHERE` clause and returns
+another tenant's row. Outside of `runWithTenant`, the subscriber falls back
+to trusting the row's own tenant id column, matching the Prisma/Drizzle
+adapters' behavior.
+
+**Coverage and escape hatches.** The subscriber covers the entity lifecycle:
+`repository.save()` (insert and update) and any `find*()` load. It does
+**not** cover `repository.update()` or a raw `QueryBuilder` update/insert —
+TypeORM does not run subscribers for those. Use the exported helpers instead:
+
+```ts
+import { encryptPartial, decryptRows } from 'knot-tenant-encryption/typeorm';
+
+const cfg = { tenantIdColumn: 'organizationId', fields: ['value'] };
+
+// Pre-encrypt before repository.update() / QueryBuilder writes:
+await repo.update({ id }, await encryptPartial(knot, org.id, cfg, { value: 'new-secret' }));
+
+// Decrypt raw QueryBuilder reads (.getRawMany()), which never produce real
+// entity instances and so never trigger afterLoad:
+const rows = await decryptRows(knot, cfg, await repo.createQueryBuilder().getRawMany());
+```
+
+**Blind index for equality lookups**, auto-populated by the subscriber
+(and by `encryptPartial()` for the escape-hatch path):
+
+```ts
+import { BlindIndex, createKnotSubscriber } from 'knot-tenant-encryption/typeorm';
+
+const emailIndex = new BlindIndex({ key: process.env.MASTER_KEY! });
+
+createKnotSubscriber({
+  knot,
+  entities: {
+    User: {
+      tenantIdColumn: 'organizationId',
+      fields: ['email'],
+      blindIndex: [{ sourceField: 'email', column: 'emailBlindIndex', index: emailIndex }],
+    },
+  },
+});
+
+// Query by blind index instead of decrypting the whole table:
+const hash = await emailIndex.compute(org.id, 'email', 'user@example.com');
+const user = await repo.findOneBy({ organizationId: org.id, emailBlindIndex: hash });
+```
+
+Same fail-closed semantics as the other adapters: a configured field that
+isn't a valid envelope, was tampered with, or was encrypted for a different
+tenant raises on read rather than returning unverified data. `typeorm` is
+an optional peer dependency — install it yourself; knot's core stays at
+zero runtime dependencies either way.
+
 ## Blind index (equality lookup)
 
 Deterministic HMAC per tenant, so you can `WHERE email_index = ?` without
@@ -285,6 +502,20 @@ const bi = new BlindIndex({ key: process.env.MASTER_KEY! });
 const emailIndex = await bi.compute(org.id, 'email', 'user@example.com');
 // → stable, tenant-scoped, indexable.
 ```
+
+## Recipes
+
+Practical, code-complete guides for pairing Knot's multi-tenant encryption with common
+multi-tenant stacks:
+
+- [better-auth](./docs/recipes/better-auth.md) — derive the tenant ID from better-auth's
+  organizations plugin and encrypt org-scoped data.
+- [Supabase](./docs/recipes/supabase.md) — RLS isolates rows, Knot encrypts them: pairing Postgres
+  Row Level Security with per-tenant field encryption.
+- [ZenStack](./docs/recipes/zenstack.md) — pairing ZenStack's access policies on Prisma with
+  per-tenant encryption at the field level.
+- [Nile](./docs/recipes/nile.md) — mapping Nile's tenant-aware Postgres and `nile.tenant_id`
+  context to per-tenant key derivation.
 
 ## Compatibility
 

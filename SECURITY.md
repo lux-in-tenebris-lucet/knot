@@ -14,7 +14,10 @@ You can expect:
 ## Threat model
 
 Knot is designed to compartmentalize customer secrets in a multi-tenant
-database so that partial breaches degrade gracefully.
+database so that partial breaches degrade gracefully. This section is a
+summary; see [THREAT_MODEL.md](./THREAT_MODEL.md) for the full writeup,
+including the assumptions each guarantee depends on and pointers to the
+vectors that verify them.
 
 ### What Knot protects against
 

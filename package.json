@@ -1,7 +1,7 @@
 {
   "name": "knot-tenant-encryption",
-  "version": "0.1.2",
-  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma, Drizzle & Mongoose adapters. Zero dependencies, no KMS required.",
+  "version": "0.2.0",
+  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma, Drizzle, Mongoose & TypeORM adapters. Zero dependencies. No KMS required, KMS supported (AWS KMS, Vault, Infisical).",
   "keywords": [
     "encryption",
     "multi-tenant",
@@ -12,10 +12,13 @@
     "drizzle",
     "mongoose",
     "mongodb",
+    "typeorm",
     "saas",
     "hkdf",
     "aes-gcm",
     "blind-index",
+    "kms",
+    "vault",
     "typescript"
   ],
   "homepage": "https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption",
@@ -50,6 +53,16 @@
       "types": "./dist/mongoose/index.d.ts",
       "import": "./dist/mongoose/index.js",
       "require": "./dist/mongoose/index.cjs"
+    },
+    "./typeorm": {
+      "types": "./dist/typeorm/index.d.ts",
+      "import": "./dist/typeorm/index.js",
+      "require": "./dist/typeorm/index.cjs"
+    },
+    "./kms": {
+      "types": "./dist/kms/index.d.ts",
+      "import": "./dist/kms/index.js",
+      "require": "./dist/kms/index.cjs"
     }
   },
   "bin": {
@@ -58,7 +71,9 @@
   "files": [
     "dist",
     "README.md",
+    "AGENTS.md",
     "SECURITY.md",
+    "THREAT_MODEL.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
@@ -70,6 +85,7 @@
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
+    "verify:vectors": "vitest run test/vectors.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "prepublishOnly": "npm run build && npm test"
@@ -84,11 +100,16 @@
     "vitest": "^2.1.0"
   },
   "peerDependencies": {
+    "@aws-sdk/client-kms": "^3.0.0",
     "@prisma/client": ">=5.0.0",
     "drizzle-orm": ">=0.30.0",
-    "mongoose": ">=7.0.0"
+    "mongoose": ">=7.0.0",
+    "typeorm": ">=0.3.0"
   },
   "peerDependenciesMeta": {
+    "@aws-sdk/client-kms": {
+      "optional": true
+    },
     "@prisma/client": {
       "optional": true
     },
@@ -96,6 +117,9 @@
       "optional": true
     },
     "mongoose": {
+      "optional": true
+    },
+    "typeorm": {
       "optional": true
     }
   }

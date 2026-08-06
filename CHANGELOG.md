@@ -16,6 +16,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays zero-runtime-dependency (the adapter only imports Mongoose's types,
   erased at compile time).
 
+## [0.2.0]
+
+### Added
+- TypeORM adapter (`knot/typeorm`), centered on an `encryptedColumn()`
+  `ValueTransformer` factory for `@Column({ transformer })`. Because
+  `ValueTransformer.to()`/`.from()` are synchronous and have no request
+  context, while knot's encryption is async and needs the tenant id, the
+  transformer is a fail-closed guard (passes through valid envelopes,
+  throws on anything else) and delegates the actual encrypt/decrypt to a
+  new `createKnotSubscriber()` (`EntitySubscriberInterface`), which runs
+  before column transformers, can be async, and has the full entity.
+- `runWithTenant()` / `getTenantId()` / `tryGetTenantId()` — an
+  `AsyncLocalStorage`-based ambient tenant context for the TypeORM
+  adapter. When set, the subscriber cross-checks it against each row's own
+  tenant id column and throws `TenantContextMismatchError` on a mismatch —
+  catching queries that are missing a tenant-scoping filter, a bug class
+  the Prisma/Drizzle adapters can't detect.
+- `encryptPartial()` / `decryptRows()` escape hatches for
+  `repository.update()` / raw `QueryBuilder` calls, which bypass TypeORM's
+  entity lifecycle (and therefore subscribers) entirely.
+- Blind-index auto-population for the TypeORM adapter: an entity config's
+  `blindIndex` entries are computed from plaintext and written alongside
+  the encrypted field, on both the subscriber and `encryptPartial()` paths.
+- `typeorm` added as an optional peer dependency; core remains at zero
+  runtime dependencies.
+- 34 new tests covering the transformer guard, subscriber hooks, tenant
+  context isolation, the manual escape hatches, and an insert → load
+  round trip.
+- `MasterKeyProvider` interface for pluggable master key resolution, built
+  around the existing multi-key rotation model (`listKeyIds` /
+  `getCurrentKeyId` / `getKeyMaterial`).
+- `Knot.fromProvider(provider, opts?)` — builds a `Knot` from any
+  `MasterKeyProvider` by resolving every reported key id up front.
+- `StaticMasterKeyProvider` and `EnvMasterKeyProvider` (core, no new
+  dependencies) — the provider form of the existing `key`/`keys` config and
+  `Knot.fromEnv()`, with `EnvMasterKeyProvider` generalizing env-based
+  rotation to one env var per key id.
+- New `knot-tenant-encryption/kms` subpath with three optional providers:
+  `AwsKmsMasterKeyProvider` (`@aws-sdk/client-kms`, optional peer
+  dependency, loaded lazily), `VaultMasterKeyProvider` (HashiCorp Vault KV
+  v2, `fetch`-based), and `InfisicalMasterKeyProvider` (`fetch`-based). None
+  of these are required to use Knot — the core package remains
+  zero-runtime-dependency and works without any of them installed.
+- README section on the two deployment modes (env master key vs KMS-held
+  master key) and why per-tenant HKDF derivation stays local either way.
+
 ## [0.1.2]
 
 ### Security / correctness
