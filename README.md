@@ -1,6 +1,6 @@
 # Knot — per-tenant field-level encryption for multi-tenant SaaS
 
-> No KMS required. No infra to stand up.
+> No KMS required. KMS supported, if you already run one.
 
 Knot is a TypeScript library for **per-tenant encryption** in **multi-tenant SaaS**
 applications. It gives you **field-level encryption** with per-tenant keys
@@ -9,7 +9,9 @@ under a versioned envelope format — with **Prisma** and **Drizzle** adapters
 so encryption happens at the ORM boundary instead of scattered through your
 codebase. **No KMS required**: no per-tenant keys to provision in a vendor
 console, no hosted key-management bill, no infra beyond an environment
-variable.
+variable. If you already run AWS KMS, Vault, or Infisical, Knot can pull the
+*one* master key from there instead — see
+[Master key providers](#master-key-providers).
 
 A DB leak alone yields ciphertext — an attacker still needs the master key
 *and* must derive each tenant's key individually.
@@ -160,7 +162,7 @@ await this.knot.encrypt(customer.stripeApiKey); // knot: KnotService
 
 | | Key model | Infra required | Notes |
 |---|---|---|---|
-| **Knot** | Per-tenant, HKDF-derived from one master key | None — just an env var | Zero dependencies, ORM adapters, self-hosted |
+| **Knot** | Per-tenant, HKDF-derived from one master key | None — just an env var (KMS/Vault/Infisical optional) | Zero dependencies, ORM adapters, self-hosted |
 | [prisma-field-encryption](https://github.com/47ng/prisma-field-encryption) / [@47ng/cloak](https://github.com/47ng/cloak) | Single static key for *all* tenants | None | Field-level encryption, but a DB leak + key leak exposes every tenant at once — no per-tenant isolation |
 | [CipherStash Protect.js](https://github.com/cipherstash/protectjs) | Per-tenant keys | Hosted KMS (CipherStash) | Strong isolation, but ties you to a commercial hosted key-management service |
 | [IronCore SaaS Shield](https://ironcorelabs.com/products/saas-shield/) | Per-tenant keys | Hosted KMS (IronCore) | Same tradeoff — per-tenant isolation via a commercial hosted KMS, not self-hosted |
@@ -220,6 +222,108 @@ const knot = new Knot({
 // Background job: rewrap one row at a time, no plaintext re-encryption needed.
 const rewrapped = await knot.rewrap(row.tenantId, row.ciphertext);
 ```
+
+## Master key providers
+
+Everything above assumes the master key lives in an environment variable
+(`Knot.fromEnv()`) or is passed in directly (`new Knot({ key })` /
+`new Knot({ keys, currentKeyId })`). That's still the default and requires no
+extra dependencies. `MasterKeyProvider` generalizes *where the master key
+material comes from*, so the same rotation model — multiple key ids, one
+`currentKeyId` for new writes, all of them decryptable — works whether the
+key sits in your environment or in a secrets manager you already run:
+
+```ts
+export interface MasterKeyProvider {
+  listKeyIds(): Promise<string[]>;
+  getCurrentKeyId(): Promise<string>;
+  getKeyMaterial(keyId: string): Promise<string | Uint8Array>;
+}
+```
+
+`Knot.fromProvider(provider)` resolves every key id a provider reports once,
+up front, and builds a regular `Knot` from the result — so a provider-backed
+`Knot` behaves exactly like one built from static `keys`.
+
+### Two deployment modes
+
+**Env master key (default).** `Knot.fromEnv()` / `EnvMasterKeyProvider` reads
+the master key from process env vars — one var per rotation version if you
+want multiple. Zero infrastructure, zero dependencies.
+
+**KMS-held master key (optional).** `knot-tenant-encryption/kms` ships three
+providers — `AwsKmsMasterKeyProvider`, `VaultMasterKeyProvider`,
+`InfisicalMasterKeyProvider` — that fetch the master key from AWS KMS,
+HashiCorp Vault, or Infisical instead of an env var:
+
+```ts
+import { Knot } from 'knot-tenant-encryption';
+import { AwsKmsMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+// ciphertextBlob is the master key, encrypted once with your CMK
+// (`kms:Encrypt`) — only the ciphertext needs to be stored anywhere.
+const provider = new AwsKmsMasterKeyProvider({
+  region: 'us-east-1',
+  keys: [{ id: 'v1', ciphertextBlob: process.env.KNOT_KMS_BLOB_V1! }],
+  currentKeyId: 'v1',
+});
+const knot = await Knot.fromProvider(provider);
+```
+
+```ts
+import { VaultMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+// KV v2 versioning maps directly onto Knot's key ids: each `vault kv put`
+// creates a new version, and old versions stay decryptable.
+const provider = new VaultMasterKeyProvider({
+  address: process.env.VAULT_ADDR!,
+  token: process.env.VAULT_TOKEN!,
+  path: 'knot/master-key',
+});
+```
+
+```ts
+import { InfisicalMasterKeyProvider } from 'knot-tenant-encryption/kms';
+
+// One Infisical secret name per rotation version, same pattern as
+// EnvMasterKeyProvider.
+const provider = new InfisicalMasterKeyProvider({
+  token: process.env.INFISICAL_TOKEN!,
+  projectId: process.env.INFISICAL_PROJECT_ID!,
+  environment: 'prod',
+  keys: { v1: 'MASTER_KEY_V1' },
+  currentKeyId: 'v1',
+});
+```
+
+**Why per-tenant derivation still happens locally either way.** None of these
+providers hand tenant data to KMS/Vault/Infisical, and none of them ask a
+remote service to do the AES-GCM sealing. They do exactly one thing: resolve
+the *one* master key's raw bytes. Every per-tenant key is still derived with
+local HKDF-SHA-256, and every encrypt/decrypt is still local AES-256-GCM —
+identical to the env-var mode, just sourced from a hardened secrets store
+instead of `process.env`. This keeps Knot's core zero-dependency and
+keeps the per-tenant isolation property (a DB leak alone still isn't enough)
+regardless of which mode you pick.
+
+Be precise about what a KMS-backed master key actually buys you: once
+`Knot.fromProvider()` resolves the key, it's held in memory for the process
+lifetime exactly like the env-var mode, so it doesn't change the "compromised
+app server" caveat in the [threat model](#threat-model) — an attacker with
+code execution in a running process can still read the resolved key from
+memory either way. What it *does* change is exposure at rest and over
+config/deploy pipelines: the value sitting in your environment or CI secrets
+is a KMS ciphertext blob or a Vault/Infisical token scoped to one secret,
+not the master key itself.
+
+### Optional dependencies
+
+`AwsKmsMasterKeyProvider` uses `@aws-sdk/client-kms`, loaded lazily and
+listed as an optional peer dependency — install it only if you use that
+provider (`npm install @aws-sdk/client-kms`). `VaultMasterKeyProvider` and
+`InfisicalMasterKeyProvider` are pure `fetch`, no SDK needed. The core
+package (`knot-tenant-encryption`) never imports any of `knot-tenant-encryption/kms`'s
+code and has zero runtime dependencies regardless of what you install.
 
 ## Prisma adapter details
 
