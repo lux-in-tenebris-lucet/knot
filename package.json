@@ -1,7 +1,7 @@
 {
   "name": "knot-tenant-encryption",
   "version": "0.1.2",
-  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma & Drizzle adapters. Zero dependencies, no KMS required.",
+  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma, Drizzle & Mongoose adapters. Zero dependencies, no KMS required.",
   "keywords": [
     "encryption",
     "multi-tenant",
@@ -10,6 +10,8 @@
     "field-level-encryption",
     "prisma",
     "drizzle",
+    "mongoose",
+    "mongodb",
     "saas",
     "hkdf",
     "aes-gcm",
@@ -43,6 +45,11 @@
       "types": "./dist/drizzle/index.d.ts",
       "import": "./dist/drizzle/index.js",
       "require": "./dist/drizzle/index.cjs"
+    },
+    "./mongoose": {
+      "types": "./dist/mongoose/index.d.ts",
+      "import": "./dist/mongoose/index.js",
+      "require": "./dist/mongoose/index.cjs"
     }
   },
   "bin": {
@@ -70,19 +77,25 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "fast-check": "^3.23.0",
+    "mongodb-memory-server": "^11.2.0",
+    "mongoose": "^9.9.1",
     "tsup": "^8.3.0",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
   },
   "peerDependencies": {
     "@prisma/client": ">=5.0.0",
-    "drizzle-orm": ">=0.30.0"
+    "drizzle-orm": ">=0.30.0",
+    "mongoose": ">=7.0.0"
   },
   "peerDependenciesMeta": {
     "@prisma/client": {
       "optional": true
     },
     "drizzle-orm": {
+      "optional": true
+    },
+    "mongoose": {
       "optional": true
     }
   }

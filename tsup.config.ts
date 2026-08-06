@@ -6,6 +6,7 @@ export default defineConfig({
     cli: 'src/cli.ts',
     'prisma/index': 'src/prisma/index.ts',
     'drizzle/index': 'src/drizzle/index.ts',
+    'mongoose/index': 'src/mongoose/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,
@@ -15,5 +16,5 @@ export default defineConfig({
   treeshake: true,
   target: 'es2022',
   platform: 'neutral',
-  external: ['@prisma/client', 'drizzle-orm', 'node:crypto'],
+  external: ['@prisma/client', 'drizzle-orm', 'mongoose', 'node:crypto'],
 });
