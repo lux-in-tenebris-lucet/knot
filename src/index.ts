@@ -9,3 +9,10 @@ export {
   StrictModeViolationError,
 } from './errors.js';
 export { isEnvelope, ENVELOPE_VERSION, ENVELOPE_PREFIX } from './envelope.js';
+export {
+  type MasterKeyProvider,
+  type MasterKeyVersion,
+  StaticMasterKeyProvider,
+  EnvMasterKeyProvider,
+  type EnvMasterKeyProviderOptions,
+} from './provider.js';

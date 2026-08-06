@@ -55,6 +55,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 34 new tests covering the transformer guard, subscriber hooks, tenant
   context isolation, the manual escape hatches, and an insert → load
   round trip.
+- `MasterKeyProvider` interface for pluggable master key resolution, built
+  around the existing multi-key rotation model (`listKeyIds` /
+  `getCurrentKeyId` / `getKeyMaterial`).
+- `Knot.fromProvider(provider, opts?)` — builds a `Knot` from any
+  `MasterKeyProvider` by resolving every reported key id up front.
+- `StaticMasterKeyProvider` and `EnvMasterKeyProvider` (core, no new
+  dependencies) — the provider form of the existing `key`/`keys` config and
+  `Knot.fromEnv()`, with `EnvMasterKeyProvider` generalizing env-based
+  rotation to one env var per key id.
+- New `knot-tenant-encryption/kms` subpath with three optional providers:
+  `AwsKmsMasterKeyProvider` (`@aws-sdk/client-kms`, optional peer
+  dependency, loaded lazily), `VaultMasterKeyProvider` (HashiCorp Vault KV
+  v2, `fetch`-based), and `InfisicalMasterKeyProvider` (`fetch`-based). None
+  of these are required to use Knot — the core package remains
+  zero-runtime-dependency and works without any of them installed.
+- README section on the two deployment modes (env master key vs KMS-held
+  master key) and why per-tenant HKDF derivation stays local either way.
 
 ## [0.1.2]
 
