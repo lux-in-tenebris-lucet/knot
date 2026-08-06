@@ -33,7 +33,7 @@ HKDF-SHA-256 with the tenant ID as derivation context, HMAC-SHA-256 wraps for
 distinct salts, and AES-256-GCM envelope encryption on top so key rotation
 doesn't mean re-encrypting every row.
 
-Ended up building [Knot](https://github.com/lux-in-tenebris-lucet/knot)
+Ended up building [Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption)
 around this — zero runtime deps, pure Web Crypto (runs in Node, Bun, Deno,
 Workers, Vercel Edge without a shim), Prisma and Drizzle adapters so it sits
 at the ORM boundary instead of scattered through service code, and an HMAC
@@ -54,8 +54,8 @@ memory, same as any envelope scheme without a remote KMS). If you need that
 guarantee, a hosted KMS is the right tool, not this.
 
 Pre-1.0, no paid audit, would genuinely appreciate eyes on it —
-[repo](https://github.com/lux-in-tenebris-lucet/knot) /
-[threat model](https://github.com/lux-in-tenebris-lucet/knot/blob/main/SECURITY.md).
+[repo](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption) /
+[threat model](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption/blob/main/THREAT_MODEL.md).
 
 **Suggested flair:** Show and tell / Project (whichever r/node is currently
 using — check before posting, flair requirements change).
@@ -84,7 +84,7 @@ Cloudflare Workers, Vercel Edge — with full type safety and no `@types/*`
 package to keep in sync.
 
 ```ts
-import { Knot } from 'knot';
+import { Knot } from 'knot-tenant-encryption';
 
 const knot = Knot.fromEnv();
 const sealed = await knot.encrypt(tenantId, customer.stripeApiKey);
@@ -112,7 +112,7 @@ tampered ciphertext, wrong-tenant ciphertext) throws on decrypt rather than
 silently passing through, which was a deliberate reaction to seeing that
 exact failure mode reported against another Prisma encryption extension.
 
-Repo's [here](https://github.com/lux-in-tenebris-lucet/knot), MIT licensed,
+Repo's [here](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption), MIT licensed,
 pre-1.0 so the API can still move before a 1.0 tag. Genuinely interested in
 feedback on the type design if anyone digs into the adapter code — the
 `ModelConfig`/`RevealConfig` generic constraints were the fiddliest part to

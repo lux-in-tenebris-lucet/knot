@@ -30,7 +30,7 @@ than forcing a new category for one entry.
 **Entry to append to the end of the "Security Hardening" section:**
 
 ```markdown
-- [knot](https://github.com/lux-in-tenebris-lucet/knot) - Per-tenant field encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM envelopes, zero runtime dependencies, fail-closed by default.
+- [knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption) - Per-tenant field encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM envelopes, zero runtime dependencies, fail-closed by default.
 ```
 
 **PR title:** `Add knot to Security Hardening 🤖🤖🤖`
@@ -46,7 +46,7 @@ Adds knot, a per-tenant field-encryption library, to Security Hardening.
   ciphertext on decrypt rather than silently passing through
 - Zero runtime dependencies, pure Web Crypto
 
-Threat model documented in the repo's SECURITY.md, including what's
+Threat model documented in the repo's THREAT_MODEL.md, including what's
 explicitly out of scope. No paid third-party audit yet — disclosed
 prominently in the README rather than omitted.
 
@@ -77,7 +77,7 @@ against what's already there.
 **Entry to append to the end of "Community Prisma Tools":**
 
 ```markdown
-- [knot - Per-tenant field encryption for Prisma via client extension, HKDF-derived keys, no KMS](https://github.com/lux-in-tenebris-lucet/knot)
+- [knot - Per-tenant field encryption for Prisma via client extension, HKDF-derived keys, no KMS](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption)
 ```
 
 **PR title:** `Add knot (per-tenant encryption) to Community Prisma Tools`
@@ -124,7 +124,7 @@ Built knot — per-tenant field encryption for multi-tenant SaaS, with a
 Prisma client extension so encryption happens transparently at the ORM
 boundary instead of scattered through service code. HKDF-derived tenant
 keys from one master key (no per-tenant key storage/KMS), fail-closed by
-default. Repo: https://github.com/lux-in-tenebris-lucet/knot — feedback
+default. Repo: https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption — feedback
 very welcome, especially on the client extension implementation.
 ```
 
@@ -154,7 +154,7 @@ What exists instead are two **unofficial** community-maintained lists:
 **Entry to append to the end of the "Packages" section:**
 
 ```markdown
-* [Knot](https://github.com/lux-in-tenebris-lucet/knot): Per-tenant field encryption for Drizzle via explicit seal/reveal helpers, HKDF-derived tenant keys, AES-256-GCM, zero dependencies.
+* [Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption): Per-tenant field encryption for Drizzle via explicit seal/reveal helpers, HKDF-derived tenant keys, AES-256-GCM, zero dependencies.
 ```
 
 **PR title:** `Add Knot (per-tenant encryption) to Packages`

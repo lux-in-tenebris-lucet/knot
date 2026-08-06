@@ -47,7 +47,7 @@ unlock every customer's data in one shot. Ships with Prisma and Drizzle
 adapters, runs anywhere the Web Crypto API exists (Node, Bun, Deno, Workers,
 Vercel Edge) with zero runtime dependencies.
 
-Repo: https://github.com/lux-in-tenebris-lucet/knot
+Repo: https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption
 
 Thanks for considering it — happy to answer any questions.
 
@@ -67,7 +67,7 @@ another Prisma encryption extension). Threat model documented honestly,
 including what it doesn't cover (compromised app server, ciphertext replay
 without AAD binding). No paid audit yet — flagged prominently in the repo,
 not hidden. Might be a fit for the newsletter if you're covering
-practical/defensive tooling this cycle: https://github.com/lux-in-tenebris-lucet/knot
+practical/defensive tooling this cycle: https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption
 
 ---
 
@@ -76,6 +76,6 @@ practical/defensive tooling this cycle: https://github.com/lux-in-tenebris-lucet
 Have ready: a one-paragraph "why," the [COMPARISON.md](../docs/COMPARISON.md)
 table (shows exactly where Knot fits vs. AWS KMS / Vault / CipherStash /
 IronCore / `prisma-field-encryption`), and a direct link to
-[SECURITY.md](../SECURITY.md) — editors at both publications tend to check
-whether a security-adjacent submission is honest about limitations before
-featuring it, and this project's docs already do that work.
+[THREAT_MODEL.md](../THREAT_MODEL.md) — editors at both publications tend to
+check whether a security-adjacent submission is honest about limitations
+before featuring it, and this project's docs already do that work.

@@ -54,7 +54,7 @@ stop short of the per-tenant key issue.*
 > // store ssnIndex alongside the AES-GCM ciphertext; index it; query it directly
 > ```
 >
-> If you'd rather not hand-roll the HKDF/HMAC wiring, [Knot](https://github.com/lux-in-tenebris-lucet/knot)
+> If you'd rather not hand-roll the HKDF/HMAC wiring, [Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption)
 > is a small library that does exactly this — per-tenant AES-256-GCM
 > envelopes plus a `BlindIndex` helper for this exact case — but the pattern
 > above is the actual answer regardless of what computes it.
@@ -113,7 +113,7 @@ extensions — worth adding the current idiomatic mechanism.*
 > // query: WHERE emailIndex = ?  →  then decrypt the matched row's email field
 > ```
 >
-> [Knot](https://github.com/lux-in-tenebris-lucet/knot) wraps this pattern
+> [Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption) wraps this pattern
 > as a Prisma extension plus a `BlindIndex` helper if you want it packaged
 > rather than hand-rolled — `knotPrisma()` handles the encrypt/decrypt
 > interception shown above automatically for configured fields — but the
@@ -149,7 +149,7 @@ say so plainly rather than oversell a workaround.*
 >   the standard pattern; see the answers on [this related
 >   question](https://stackoverflow.com/questions/79891041/search-where-conditions-on-aes-gcm-encrypted-columns-using-prisma-middleware)
 >   for the details and a caveat about keying it per-tenant if this is a
->   multi-tenant app. [Knot](https://github.com/lux-in-tenebris-lucet/knot)'s
+>   multi-tenant app. [Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption)'s
 >   `BlindIndex` class implements exactly this if you'd rather not hand-roll
 >   the HKDF/HMAC wiring.
 > - **Prefix match**, if that's actually enough for your real-time search:
@@ -229,7 +229,7 @@ answer covers.*
 >   the arguments for deriving instead of relying on a specific cloud's KMS
 >   from day one.
 >
-> If you're on Node/TypeScript, [Knot](https://github.com/lux-in-tenebris-lucet/knot)
+> If you're on Node/TypeScript, [Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption)
 > implements this exact derive-per-tenant-from-one-master-key pattern (plus
 > envelope encryption, so rotating the master key later doesn't mean
 > re-encrypting every row) — but the architecture above is the actual

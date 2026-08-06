@@ -12,7 +12,7 @@ required".)
 
 ## URL
 
-`https://github.com/lux-in-tenebris-lucet/knot`
+`https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption`
 
 ## First comment (post immediately after submitting, from the same account)
 
@@ -48,7 +48,7 @@ server — the master key lives in your process's environment, so code
 execution there gets the key directly, same as any envelope scheme without a
 remote KMS. Full threat model, including what's explicitly out of scope
 (ciphertext replay without AAD binding, rollback attacks, side channels), is
-in [SECURITY.md](https://github.com/lux-in-tenebris-lucet/knot/blob/main/SECURITY.md).
+in [THREAT_MODEL.md](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption/blob/main/THREAT_MODEL.md).
 
 **Why not [CipherStash](https://github.com/cipherstash/protectjs) /
 [IronCore SaaS Shield](https://ironcorelabs.com/products/saas-shield/):**

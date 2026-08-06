@@ -10,7 +10,7 @@ This post covers the pattern for fixing that: deriving a distinct encryption
 key per tenant from a single master key, so a database leak doesn't hand an
 attacker the keys to every customer at once. We'll build it up from first
 principles, then wire it into Prisma and Drizzle using
-[Knot](https://github.com/lux-in-tenebris-lucet/knot), a small TypeScript
+[Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption), a small TypeScript
 library that implements this pattern with zero dependencies and no KMS.
 
 ## Why single-key encryption fails multi-tenant apps
@@ -135,20 +135,20 @@ schemes), not a blind index.
 
 ## Implementing it: Knot
 
-[Knot](https://github.com/lux-in-tenebris-lucet/knot) implements exactly the
+[Knot](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption) implements exactly the
 pattern above — HKDF-SHA-256 tenant key derivation, AES-256-GCM envelope
 encryption, HMAC blind indexes, all built on the platform's native Web Crypto
 API. Zero runtime dependencies, so it runs in Node, Bun, Deno, Cloudflare
 Workers, and Vercel Edge without a shim.
 
 ```sh
-npm install knot
+npm install knot-tenant-encryption
 ```
 
 ### Core API
 
 ```ts
-import { Knot } from 'knot';
+import { Knot } from 'knot-tenant-encryption';
 
 // Generate a master key once: `npx knot generate-key`
 // Store it as MASTER_KEY in your environment.
@@ -179,8 +179,8 @@ encrypts or decrypts automatically:
 
 ```ts
 import { PrismaClient } from '@prisma/client';
-import { Knot } from 'knot';
-import { knotPrisma } from 'knot/prisma';
+import { Knot } from 'knot-tenant-encryption';
+import { knotPrisma } from 'knot-tenant-encryption/prisma';
 
 const knot = Knot.fromEnv();
 const prisma = new PrismaClient().$extends(knotPrisma({
@@ -195,6 +195,11 @@ await prisma.apiKey.create({ data: { organizationId: org.id, value: 'sk_live_abc
 const row = await prisma.apiKey.findFirst();
 console.log(row.value); // 'sk_live_abc' — decrypted transparently
 ```
+
+(There's also a `prisma-extension-knot` package on npm — a thin,
+more-discoverable wrapper around this same adapter, for anyone searching npm
+directly for "prisma extension encryption" rather than starting from the
+core library.)
 
 This directly answers the shape of question that keeps coming up on Stack
 Overflow — ["How to write a hook to decrypt data on query with Prisma
@@ -217,7 +222,7 @@ adapter is a set of composable functions you call explicitly at read/write
 time:
 
 ```ts
-import { seal, revealRows } from 'knot/drizzle';
+import { seal, revealRows } from 'knot-tenant-encryption/drizzle';
 
 // write
 await db.insert(apiKeys).values({
@@ -239,7 +244,7 @@ migration window.
 ### Blind index for equality search
 
 ```ts
-import { BlindIndex } from 'knot';
+import { BlindIndex } from 'knot-tenant-encryption';
 
 const bi = new BlindIndex({ key: process.env.MASTER_KEY! });
 
@@ -296,9 +301,9 @@ which tradeoff you're making.
 
 ## Further reading
 
-- [Knot on GitHub](https://github.com/lux-in-tenebris-lucet/knot) — source,
+- [Knot on GitHub](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption) — source,
   full API reference, and the threat model in detail.
-- [SECURITY.md](https://github.com/lux-in-tenebris-lucet/knot/blob/main/SECURITY.md) —
+- [THREAT_MODEL.md](https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption/blob/main/THREAT_MODEL.md) —
   the complete threat model, including what's explicitly out of scope
   (ciphertext replay without AAD binding, rollback attacks, side channels).
 - [RFC 5869](https://datatracker.ietf.org/doc/html/rfc5869) — the HKDF spec,
