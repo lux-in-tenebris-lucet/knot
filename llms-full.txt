@@ -1,0 +1,652 @@
+# knot-tenant-encryption — full reference
+
+> Per-tenant encryption for multi-tenant SaaS. HKDF-derived tenant keys,
+> AES-256-GCM, blind indexes for equality lookups. Prisma and Drizzle
+> adapters. Zero runtime dependencies, no KMS required.
+
+Pre-1.0. API and envelope format (`k1.`) may change before v1. This document
+is a flattened, complete reference generated from the actual exported API —
+every signature below matches `src/index.ts` and its imports as of the
+current `main` branch.
+
+---
+
+## 1. What it does
+
+One master key lives in your environment. Per-tenant *wrap keys* are derived
+from it via HKDF-SHA-256, keyed on `tenantId`. Each `encrypt()` call
+generates a random 32-byte data-encryption key (DEK), encrypts the plaintext
+with the DEK under AES-256-GCM, then wraps the DEK with the tenant's derived
+wrap key (also AES-256-GCM). The result is a single self-describing string
+(the "envelope").
+
+Consequences:
+- A database-only leak yields ciphertext an attacker cannot open without the
+  master key.
+- A master-key-only leak yields nothing without the database.
+- Decrypting tenant A's envelope while claiming to be tenant B fails —
+  the tenant id is bound into the wrap-key AAD.
+- Rotating the master key re-wraps DEKs only; data ciphertext is untouched,
+  so rotation cost scales with row count, not payload size.
+
+See § 9 for the full threat model.
+
+---
+
+## 2. Install
+
+```sh
+npm install knot-tenant-encryption
+```
+
+Peer dependencies (both optional, only needed if you use the matching
+adapter):
+
+```
+@prisma/client >=5.0.0   (optional)
+drizzle-orm    >=0.30.0  (optional)
+```
+
+Requires Node.js ≥ 20, or any runtime with Web Crypto (Bun ≥1.1, Deno ≥1.40,
+Cloudflare Workers, Vercel Edge). Zero runtime dependencies.
+
+---
+
+## 3. Setup: generate and load a master key
+
+Generate a fresh 32-byte master key (base64url-encoded) with the bundled CLI:
+
+```sh
+npx knot generate-key
+# or: npx knot gen
+```
+
+This prints a random key to stdout. Store it as an environment variable
+(default name `MASTER_KEY`) via your secrets manager — knot does not manage
+key storage or lifecycle.
+
+Load it:
+
+```ts
+import { Knot } from 'knot-tenant-encryption';
+
+const knot = Knot.fromEnv();          // reads process.env.MASTER_KEY
+const knot2 = Knot.fromEnv('KNOT_KEY'); // reads a custom env var name
+```
+
+`Knot.fromEnv()` throws `InvalidMasterKeyError` if the env var is unset.
+
+You can also construct directly with a key value:
+
+```ts
+const knot = new Knot({ key: process.env.MASTER_KEY! });
+```
+
+### Key format rules (`parseMasterKey`, enforced at construction)
+
+A key passed as a string is interpreted, in order:
+1. **Hex** — if it matches `/^[0-9a-fA-F]+$/`, has even length, and is ≥64 chars.
+2. **base64url** — if it matches `/^[A-Za-z0-9_-]+$/` and is ≥43 chars.
+3. Otherwise, treated as raw UTF-8 bytes of the string itself.
+
+A key passed as `Uint8Array` is used as-is.
+
+Constraints, or `InvalidMasterKeyError` is thrown:
+- Must decode to **between 32 and 64 bytes**.
+- Must not be all-zero bytes.
+- Must not be all-identical bytes.
+- Must have **at least 8 unique byte values**.
+
+`npx knot generate-key` always produces a key that satisfies these
+constraints — prefer it over hand-rolling a key.
+
+---
+
+## 4. Core API — `Knot` class
+
+```ts
+import { Knot, type KnotOptions, type EncryptOptions } from 'knot-tenant-encryption';
+```
+
+### `new Knot(opts: KnotOptions)`
+
+```ts
+interface KnotOptions {
+  key?: string | Uint8Array;                          // single master key
+  keys?: Array<{ id: string; key: string | Uint8Array }>; // multiple, for rotation
+  currentKeyId?: string;  // which `keys` entry encrypts new data (default: first entry's id)
+  strict?: boolean;       // default true — reject non-envelope input on decrypt
+}
+```
+
+Provide exactly one of `key` or `keys` — passing both throws
+`InvalidMasterKeyError`. With `key`, the internal key id defaults to
+`"primary"`. With `keys`, ids must be unique non-empty strings; `currentKeyId`
+must reference one of them if provided.
+
+### `Knot.fromEnv(envVar = 'MASTER_KEY'): Knot`
+
+Static convenience constructor; see § 3.
+
+### `knot.currentKeyId: string` (getter)
+
+The key id used for new encryptions.
+
+### `knot.keyIds: string[]` (getter)
+
+All registered key ids (order of registration).
+
+### `knot.encrypt(tenantId, plaintext, opts?): Promise<string>`
+
+```ts
+async encrypt(
+  tenantId: string,
+  plaintext: string | Uint8Array,
+  opts?: { aad?: string }
+): Promise<string>
+```
+
+Encrypts `plaintext` under a DEK wrapped with `tenantId`'s derived key using
+the instance's `currentKeyId`. Returns the serialized envelope string
+(`k1.<base64url>`). `tenantId` must be a non-empty string or this throws
+`TypeError`.
+
+### `knot.decrypt(tenantId, envelope, opts?): Promise<string>`
+
+```ts
+async decrypt(
+  tenantId: string,
+  envelope: string,
+  opts?: { aad?: string }
+): Promise<string>
+```
+
+Decrypts an envelope back to a UTF-8 string. `tenantId` and `opts.aad` must
+exactly match what was used on `encrypt()`, or decryption fails.
+
+### `knot.decryptBytes(tenantId, envelope, opts?): Promise<Uint8Array>`
+
+Same as `decrypt()` but returns raw bytes instead of decoding UTF-8 — use
+this if you encrypted binary data.
+
+### `knot.rewrap(tenantId, envelope, newKeyId?): Promise<string>`
+
+```ts
+async rewrap(tenantId: string, envelope: string, newKeyId?: string): Promise<string>
+```
+
+Re-wraps an envelope's DEK under a different registered key id (default: the
+instance's `currentKeyId`) **without** touching the data ciphertext or
+decrypting the plaintext to the caller. If the envelope is already wrapped
+under the target key id, returns it unchanged. Throws `UnknownKeyIdError` if
+either the envelope's current key id or the target key id isn't registered
+on this `Knot` instance. This is the mechanism for background-job key
+rotation — see § 7.
+
+### `EncryptOptions.aad`
+
+```ts
+interface EncryptOptions {
+  aad?: string;
+}
+```
+
+Optional additional authenticated data. If supplied on `encrypt()`, the same
+string must be supplied on `decrypt()`/`decryptBytes()`, or decryption fails.
+Use it to bind a ciphertext to a specific context — e.g. a field name, row
+id, or `"${model}:${field}"` — so that ciphertext copied into a different
+column or row within the same tenant fails to decrypt (see § 9,
+"ciphertext-swap"). **If the `aad` string ever changes** for existing data
+(e.g. a column rename), that data becomes permanently undecryptable — treat
+your `aad` scheme as part of your data schema.
+
+Note: `tenantId` itself is *always* bound into the ciphertext AAD, with or
+without an explicit `aad` — that binding is not optional.
+
+---
+
+## 5. Envelope format
+
+```ts
+import { isEnvelope, ENVELOPE_VERSION, ENVELOPE_PREFIX } from 'knot-tenant-encryption';
+```
+
+- `ENVELOPE_PREFIX = 'k1.'`
+- `ENVELOPE_VERSION = 1`
+- `isEnvelope(value: unknown): value is string` — true iff `value` is a
+  string starting with `ENVELOPE_PREFIX`. Does not validate the full
+  structure, only the prefix.
+
+### Wire format
+
+A serialized envelope is `"k1." + base64url(binary)`, where `binary` is:
+
+| Field         | Size                  | Notes                                    |
+|---------------|-----------------------|-------------------------------------------|
+| version       | 1 byte                | currently always `1`                      |
+| keyId length  | 1 byte                | length of the UTF-8 `keyId`, max 255      |
+| keyId         | variable (≤255 bytes) | UTF-8, identifies which master key wrapped the DEK |
+| wrapNonce     | 12 bytes              | AES-GCM nonce for the wrapped DEK         |
+| wrappedDek    | 48 bytes              | 32-byte DEK + 16-byte GCM tag             |
+| dataNonce     | 12 bytes              | AES-GCM nonce for the data ciphertext     |
+| ciphertext    | variable (≥16 bytes)  | plaintext + 16-byte GCM tag, appended     |
+
+AAD bound into the **wrap** operation: `"knot:v{version}:wrap:{keyId}:{tenantId}"`.
+AAD bound into the **data** operation: `"knot:v{version}:data:{tenantId}"`,
+or `"knot:v{version}:data:{tenantId}:{aad}"` if `EncryptOptions.aad` was
+supplied.
+
+Future format changes will bump the prefix (e.g. `k2.`) rather than silently
+changing the algorithm under the same prefix.
+
+---
+
+## 6. Errors
+
+```ts
+import {
+  KnotError,
+  InvalidMasterKeyError,
+  InvalidEnvelopeError,
+  UnknownKeyIdError,
+  DecryptionFailedError,
+  StrictModeViolationError,
+} from 'knot-tenant-encryption';
+```
+
+All extend `KnotError` (which extends `Error`), each with a distinct `.name`:
+
+- `InvalidMasterKeyError` — key missing, wrong length, low-entropy, or both
+  `key`/`keys` (or neither) passed to the constructor.
+- `InvalidEnvelopeError` — malformed envelope: bad prefix, invalid
+  base64url, wrong field lengths, truncated buffer, or unsupported version.
+- `UnknownKeyIdError` — envelope (or `rewrap` target) references a `keyId`
+  not registered on this `Knot` instance.
+- `DecryptionFailedError` — AES-GCM authentication failed: tampered
+  ciphertext, wrong tenant id, or wrong key.
+- `StrictModeViolationError` — `strict: true` (the default) and the value
+  passed to `decrypt()`/`decryptBytes()` is not a valid envelope string.
+
+**Do not swallow these.** Every one of them signals either an integrity
+failure or a caller bug (see § 10, "fail-closed" mistakes). Catch narrowly if
+you need different handling per error type — they're distinct classes for
+exactly that reason.
+
+---
+
+## 7. Key rotation
+
+Register multiple master keys and pick which one encrypts new data with
+`currentKeyId`. Any registered key can decrypt data wrapped under it.
+
+```ts
+const knot = new Knot({
+  keys: [
+    { id: 'v1', key: process.env.KNOT_V1! }, // legacy, decrypt-only ideally
+    { id: 'v2', key: process.env.KNOT_V2! }, // new, encrypts going forward
+  ],
+  currentKeyId: 'v2',
+});
+
+// New writes automatically use 'v2'.
+const sealed = await knot.encrypt(tenantId, 'sk_live_abc');
+
+// Old data wrapped under 'v1' still decrypts.
+const plain = await knot.decrypt(tenantId, oldRow.ciphertext);
+
+// Background job: re-wrap old rows onto the new key, one at a time.
+// This only re-wraps the DEK — the data ciphertext is untouched, so this
+// is cheap regardless of payload size.
+const rewrapped = await knot.rewrap(tenantId, oldRow.ciphertext);
+await db.update(/* ... */).set({ ciphertext: rewrapped });
+```
+
+Once every row has been re-wrapped (check via the envelope's `keyId`, or
+just by tracking rollout progress), you can drop the old key id from `keys`
+in a later deploy. Any envelope still referencing a dropped key id will then
+throw `UnknownKeyIdError` on decrypt — treat that as "found a row I forgot
+to rewrap," not something to catch-and-ignore.
+
+---
+
+## 8. Blind index (deterministic equality lookup)
+
+Encryption is intentionally non-deterministic (random nonces), so you can't
+`WHERE encrypted_col = ?`. For exact-match lookups (e.g. "find the API key
+that hashes to X", "does this email already exist for this tenant"), use a
+separate deterministic HMAC — a *blind index* — stored alongside the
+ciphertext.
+
+```ts
+import { BlindIndex, type BlindIndexOptions } from 'knot-tenant-encryption';
+```
+
+### `new BlindIndex(opts: BlindIndexOptions)`
+
+```ts
+interface BlindIndexOptions {
+  key: string | Uint8Array;   // same format rules as Knot's master key
+  outputBytes?: number;       // default 16 (128-bit); must be 8–32
+}
+```
+
+You can reuse your `Knot` master key here, or use a dedicated key — HKDF
+derives a separate, non-reusable sub-key internally either way (distinct
+salt from the encryption wrap key).
+
+### `blindIndex.compute(tenantId, fieldName, value): Promise<string>`
+
+```ts
+async compute(tenantId: string, fieldName: string, value: string): Promise<string>
+```
+
+Returns a stable, base64url-encoded HMAC-SHA-256 (truncated to
+`outputBytes`) of `value`, keyed on a per-`(tenantId, fieldName)` derived
+key. Same `(tenantId, fieldName, value)` always produces the same output
+under the same master key; different tenants, fields, or master keys produce
+different, unrelated outputs.
+
+```ts
+const bi = new BlindIndex({ key: process.env.MASTER_KEY! });
+
+// On write: store both the ciphertext and its blind index.
+const emailCiphertext = await knot.encrypt(org.id, 'user@example.com');
+const emailIndex = await bi.compute(org.id, 'email', 'user@example.com');
+await db.insert(users).values({
+  organizationId: org.id,
+  email: emailCiphertext,
+  emailIndex,
+});
+
+// On lookup: hash the query value the same way, then equality-match.
+const queryIndex = await bi.compute(org.id, 'email', 'user@example.com');
+const row = await db.query.users.findFirst({
+  where: and(eq(users.organizationId, org.id), eq(users.emailIndex, queryIndex)),
+});
+```
+
+A blind index leaks equality (an attacker with DB access can tell which rows
+share a value) but not the value itself. Don't blind-index low-cardinality
+fields (e.g. booleans, small enums) if that equality leak matters for your
+threat model.
+
+`outputBytes` trades index size for collision resistance — lower it only if
+you understand the birthday-bound tradeoff for your row count; the default
+16 bytes (128 bits) is fine for virtually all applications.
+
+---
+
+## 9. Threat model (summary — see SECURITY.md for the full text)
+
+**Protects against:**
+- Database-only leak (attacker has ciphertext, no master key).
+- Master-key-only leak (attacker has key, no database).
+- Cross-tenant decrypt (wrong `tenantId` fails authentication).
+- Tampered ciphertext (GCM auth failure → `DecryptionFailedError`).
+- Silent plaintext acceptance (strict mode, default on, rejects non-envelope
+  input via `StrictModeViolationError`).
+- Ciphertext-swap across fields/rows *if* you opt into `aad` (see § 4).
+
+**Does NOT protect against, by default:**
+- **Ciphertext replay/swap within the same `(masterKey, tenantId)` binding**
+  if you don't use `aad`. Without it, any two envelopes encrypted for the
+  same tenant are interchangeable — an attacker with DB write access could
+  copy tenant A's `apiKey` ciphertext into their `webhookSecret` column and
+  it would decrypt "successfully" (with plausible-looking but wrong
+  plaintext). Pass `{ aad: fieldName }` or `{ aad: \`${field}:${rowId}\` }`
+  on both encrypt and decrypt to close this. The ORM adapters expose
+  `aadFor` for this (§ 11–12).
+- **Freshness/rollback.** No timestamp or sequence number in the envelope;
+  an attacker with DB write access can restore an old ciphertext value.
+  Handle at the application layer if this matters (audit log, version
+  column).
+- **Combined DB + master-key leak.** The attacker can derive each tenant's
+  key and decrypt everything — linear effort, not a cryptographic wall.
+- **Master-key storage/lifecycle.** Use a real secrets manager. knot does
+  not manage this.
+- Application-layer timing side-channels, memory inspection, HSMs.
+
+---
+
+## 10. Prisma adapter (`knot-tenant-encryption/prisma`)
+
+```ts
+import { knotPrisma, type KnotPrismaOptions, type ModelConfig } from 'knot-tenant-encryption/prisma';
+```
+
+### `knotPrisma(opts: KnotPrismaOptions)`
+
+```ts
+interface ModelConfig {
+  tenantIdColumn: string;              // e.g. 'organizationId'
+  fields: readonly string[];           // model fields to encrypt at rest
+  aadFor?: (fieldName: string) => string; // optional, see § 4
+}
+
+interface KnotPrismaOptions {
+  knot: Knot;
+  models: Record<string, ModelConfig>; // keyed by Prisma model name (PascalCase)
+  allowPlaintextReads?: boolean;       // default false — migration-only escape hatch
+}
+```
+
+Returns a Prisma client-extension object (pass to `PrismaClient#$extends`).
+
+```ts
+import { PrismaClient } from '@prisma/client';
+import { Knot } from 'knot-tenant-encryption';
+import { knotPrisma } from 'knot-tenant-encryption/prisma';
+
+const knot = Knot.fromEnv();
+const prisma = new PrismaClient().$extends(knotPrisma({
+  knot,
+  models: {
+    ApiKey: {
+      tenantIdColumn: 'organizationId',
+      fields: ['value'],
+      aadFor: (field) => `ApiKey:${field}`, // optional but recommended
+    },
+  },
+}));
+
+await prisma.apiKey.create({
+  data: { organizationId: org.id, value: 'sk_live_abc' },
+}); // 'value' is encrypted before hitting the DB
+
+const row = await prisma.apiKey.findFirst();
+console.log(row.value); // 'sk_live_abc' — decrypted transparently
+```
+
+**Intercepted methods** (encrypt on the way in, decrypt on the way out, as
+applicable): `create`, `createMany`, `createManyAndReturn`, `update`,
+`updateMany`, `updateManyAndReturn`, `upsert`, `findUnique`,
+`findUniqueOrThrow`, `findFirst`, `findFirstOrThrow`, `findMany`, `delete`,
+`deleteMany`. Any Prisma method call on a configured model *not* in this
+list passes through unmodified — check the adapter source if you rely on a
+method not listed here.
+
+**Fail-closed by default:** every configured field must decode as a valid,
+authentic envelope on read, or the call throws (`StrictModeViolationError`
+/ `DecryptionFailedError` / `UnknownKeyIdError`). On write, every non-null
+string field is *always* encrypted — a plaintext value that happens to
+start with `k1.` is not treated as "already encrypted" and does not bypass
+encryption; empty strings are encrypted too.
+
+`updateMany` / `updateManyAndReturn` require the `where` clause to include
+the configured `tenantIdColumn` (throws otherwise) — without a pinned
+tenant, the adapter cannot know which per-tenant key to encrypt with across
+a potentially multi-tenant result set.
+
+`allowPlaintextReads: true` makes reads return non-envelope values as-is
+instead of throwing. **Migration-only** — never enable in steady-state
+production; see § 13.
+
+**Known limitation:** nested relation writes are not intercepted. A call
+like `prisma.organization.create({ data: { apiKeys: { create: [...] } } })`
+will not encrypt the nested `ApiKey.value`. Create child records with their
+own top-level `prisma.apiKey.create()` calls so the extension runs against
+the correct model.
+
+---
+
+## 11. Drizzle adapter (`knot-tenant-encryption/drizzle`)
+
+Drizzle has no middleware hook equivalent to Prisma's `$extends`, so this
+adapter is a set of explicit functions you call at the query boundary
+instead of a transparent wrapper.
+
+```ts
+import { seal, reveal, revealRows, sealRow, type RevealOptions, type RevealConfig } from 'knot-tenant-encryption/drizzle';
+```
+
+### `seal(knot, tenantId, plaintext, aad?): Promise<string>`
+
+Thin wrapper over `knot.encrypt()`.
+
+```ts
+await db.insert(apiKeys).values({
+  organizationId: org.id,
+  value: await seal(knot, org.id, 'sk_live_abc'),
+});
+```
+
+### `reveal(knot, tenantId, envelope, opts?): Promise<string | null>`
+
+```ts
+interface RevealOptions {
+  allowPlaintext?: boolean; // default false — migration-only, see § 13
+}
+async function reveal(
+  knot: Knot,
+  tenantId: string,
+  envelope: string | null | undefined,
+  opts?: RevealOptions & { aad?: string }
+): Promise<string | null>
+```
+
+Returns `null` if `envelope` is `null`/`undefined`. Otherwise decrypts
+(fail-closed by default). With `allowPlaintext: true`, non-envelope strings
+are returned unchanged instead of throwing.
+
+```ts
+const row = await db.query.apiKeys.findFirst();
+if (row) row.value = await reveal(knot, row.organizationId, row.value);
+```
+
+### `revealRows(knot, rows, cfg, opts?): Promise<T[]>`
+
+```ts
+interface RevealConfig {
+  tenantIdColumn: string;
+  fields: readonly string[];
+  aadFor?: (fieldName: string) => string;
+}
+async function revealRows<T extends Record<string, unknown>>(
+  knot: Knot,
+  rows: T[],
+  cfg: RevealConfig,
+  opts?: RevealOptions
+): Promise<T[]>
+```
+
+Decrypts `cfg.fields` on every row, using `row[cfg.tenantIdColumn]` as the
+tenant id for that row (throws if missing/empty on any row).
+
+```ts
+const rows = await revealRows(knot, await db.select().from(apiKeys), {
+  tenantIdColumn: 'organizationId',
+  fields: ['value'],
+});
+```
+
+### `sealRow(knot, row, cfg): Promise<T>`
+
+Encrypts `cfg.fields` on a single row object before insert, using
+`row[cfg.tenantIdColumn]` as the tenant id. Same "always encrypt non-null
+strings, including empty strings" behavior as the Prisma adapter's write
+path.
+
+Same fail-closed semantics throughout: pass `{ allowPlaintext: true }` to
+`reveal()` / `revealRows()` only during a migration window (§ 13).
+
+---
+
+## 12. CLI
+
+```
+npx knot <command>
+
+COMMANDS
+  generate-key (alias: gen)   Print a fresh 32-byte master key (base64url) to stdout
+  help (alias: -h, --help)    Show help
+```
+
+```sh
+npx knot generate-key > .env.master
+```
+
+---
+
+## 13. Common mistakes
+
+- **Reusing one key/tenantId across all tenants.** The entire point of knot
+  is per-tenant key derivation — always pass the *real* tenant identifier
+  (org id, workspace id, etc.), never a constant, to `encrypt`/`decrypt`/
+  `BlindIndex.compute`.
+- **Storing the master key in the database.** knot does not manage key
+  storage; put it in a secrets manager and inject via environment variable.
+  A master key that lives next to the ciphertext it protects defeats the
+  threat model.
+- **Swallowing fail-closed errors.** `StrictModeViolationError`,
+  `DecryptionFailedError`, and `UnknownKeyIdError` mean something is
+  actually wrong (tampered data, wrong tenant, missing key, un-migrated
+  row) — don't wrap calls in a blanket try/catch that discards these.
+- **Leaving `allowPlaintextReads` / `allowPlaintext` on in production.**
+  These flags exist solely for the read window during a plaintext→knot
+  backfill. Turn them off once the backfill completes, or every read
+  silently accepts unauthenticated plaintext.
+- **Re-encrypting an already-sealed value.** The adapters *always* encrypt
+  non-null string fields on write — passing an existing `k1.` envelope back
+  into `encrypt()`/`seal()`/an adapter write path double-wraps it and it
+  will not round-trip. During backfills, write with a **raw** (non-extended)
+  client and call `knot.encrypt()` yourself exactly once per plaintext
+  value.
+- **Changing `aad` (or adding it) without a migration plan.** `aad` is
+  bound into the ciphertext; a changed `aad` string makes existing data
+  permanently undecryptable. Decide your `aad` scheme (e.g. `aadFor` on the
+  adapters) before you have production data, or plan a rewrap pass if you
+  must change it.
+- **Dropping an old key id from `keys[]` before every row is rewrapped.**
+  Any envelope still referencing the dropped id throws `UnknownKeyIdError`
+  on decrypt. Confirm the rewrap background job (§ 7) has finished first.
+- **Not using `aad` when it matters.** Without it, any two ciphertexts for
+  the same tenant are interchangeable (§ 9) — an attacker with DB write
+  access could swap ciphertext between columns/rows and it would decrypt
+  without error. Use `aad`/`aadFor` when field- or row-level binding matters
+  for your data.
+
+---
+
+## 14. Compatibility
+
+| Runtime            | Supported |
+|---------------------|:---------:|
+| Node.js ≥ 20         | ✅ |
+| Bun ≥ 1.1            | ✅ |
+| Deno ≥ 1.40           | ✅ |
+| Cloudflare Workers   | ✅ |
+| Vercel Edge          | ✅ |
+
+Pure Web Crypto under the hood. Zero runtime dependencies.
+
+---
+
+## 15. Status
+
+Pre-1.0. The envelope format version (`k1`) is committed to stability once
+knot reaches 1.0; the JS/TS API surface may still change until then.
+
+Security disclosure: see [SECURITY.md](./SECURITY.md), or email
+abhilaksh@nox.today / open a private GitHub security advisory.
+
+License: MIT.

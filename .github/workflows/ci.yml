@@ -19,6 +19,7 @@ jobs:
       - run: npm install
       - run: npm run typecheck
       - run: npm test
+      - run: npm run verify:vectors
       - run: npm run build
 
   test-bun:

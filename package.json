@@ -1,25 +1,29 @@
 {
-  "name": "knot",
-  "version": "0.1.2",
-  "description": "Per-tenant encryption for multi-tenant SaaS. HKDF-derived keys, AES-256-GCM, no infra.",
+  "name": "knot-tenant-encryption",
+  "version": "0.2.0",
+  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma, Drizzle, Kysely & TypeORM adapters. Zero dependencies, no KMS required.",
   "keywords": [
     "encryption",
     "multi-tenant",
+    "tenant",
     "per-tenant",
+    "field-level-encryption",
+    "prisma",
+    "drizzle",
+    "kysely",
+    "typeorm",
+    "saas",
     "hkdf",
     "aes-gcm",
-    "envelope-encryption",
-    "saas",
-    "tenant-isolation",
-    "typescript",
-    "edge"
+    "blind-index",
+    "typescript"
   ],
-  "homepage": "https://github.com/lux-in-tenebris-lucet/knot",
+  "homepage": "https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lux-in-tenebris-lucet/knot.git"
+    "url": "https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption.git"
   },
-  "bugs": "https://github.com/lux-in-tenebris-lucet/knot/issues",
+  "bugs": "https://github.com/lux-in-tenebris-lucet/knot-tenant-encryption/issues",
   "license": "MIT",
   "author": "Abhilaksh Sharma",
   "type": "module",
@@ -46,6 +50,11 @@
       "types": "./dist/kysely/index.d.ts",
       "import": "./dist/kysely/index.js",
       "require": "./dist/kysely/index.cjs"
+    },
+    "./typeorm": {
+      "types": "./dist/typeorm/index.d.ts",
+      "import": "./dist/typeorm/index.js",
+      "require": "./dist/typeorm/index.cjs"
     }
   },
   "bin": {
@@ -54,7 +63,9 @@
   "files": [
     "dist",
     "README.md",
+    "AGENTS.md",
     "SECURITY.md",
+    "THREAT_MODEL.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
@@ -66,6 +77,7 @@
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
+    "verify:vectors": "vitest run test/vectors.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "prepublishOnly": "npm run build && npm test"
@@ -83,7 +95,8 @@
   "peerDependencies": {
     "@prisma/client": ">=5.0.0",
     "drizzle-orm": ">=0.30.0",
-    "kysely": ">=0.27.0"
+    "kysely": ">=0.27.0",
+    "typeorm": ">=0.3.0"
   },
   "peerDependenciesMeta": {
     "@prisma/client": {
@@ -93,6 +106,9 @@
       "optional": true
     },
     "kysely": {
+      "optional": true
+    },
+    "typeorm": {
       "optional": true
     }
   }
