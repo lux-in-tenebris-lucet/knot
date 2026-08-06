@@ -7,8 +7,8 @@ One master key in your environment; per-tenant keys derived via HKDF-SHA-256;
 AES-256-GCM under a versioned envelope format. A DB leak alone yields ciphertext —
 an attacker still needs the master key *and* must derive each tenant's key individually.
 
-Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma and
-Drizzle adapters.
+Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma,
+Drizzle, and Kysely adapters.
 
 ```ts
 import { Knot } from 'knot';
@@ -141,6 +141,72 @@ const rows = await revealRows(knot, await db.select().from(apiKeys), {
 Same fail-closed semantics as the Prisma adapter. Pass
 `{ allowPlaintext: true }` to `reveal()` / `revealRows()` only during a
 migration window.
+
+## Kysely
+
+```ts
+import { Kysely, SqliteDialect } from 'kysely';
+import { Knot } from 'knot';
+import { knotKysely, sealRow } from 'knot/kysely';
+
+const knot = Knot.fromEnv();
+const cfg = { tenantIdColumn: 'organizationId', fields: ['value'] };
+
+const db = new Kysely<DB>({
+  dialect: new SqliteDialect({ database: sqliteDb }),
+  plugins: [knotKysely({ knot, tables: { apiKeys: cfg } })],
+});
+
+// Write: seal the row first, then insert normally.
+await db.insertInto('apiKeys')
+  .values(await sealRow(knot, { organizationId: org.id, value: 'sk_live_abc' }, cfg) as any)
+  .execute();
+
+// Read: decrypted automatically.
+const row = await db.selectFrom('apiKeys').selectAll().executeTakeFirst();
+console.log(row.value); // 'sk_live_abc'
+```
+
+**Reads are fully transparent; writes need one explicit `await` first.**
+Kysely's plugin hook for building queries (`transformQuery`) is
+synchronous, but encryption (Web Crypto) isn't — so the plugin can't
+encrypt a value the moment you call `.values()`. Instead, `sealField()` /
+`sealRow()` encrypt beforehand and wrap the result in a `SealedValue`
+marker; the plugin unwraps it back to ciphertext when it builds the query,
+and **throws if a configured column receives a plain string instead** — a
+forgotten `await seal...()` fails loudly at query time rather than writing
+plaintext. `transformResult` (which *is* async) then decrypts every
+configured column on the way back, for `select`, `insert`/`update`/`delete`
+with `.returning()`, and upserts — no extra step needed on read.
+
+```ts
+import { BlindIndex } from 'knot';
+
+const bi = new BlindIndex({ key: process.env.MASTER_KEY! });
+const cfg = {
+  tenantIdColumn: 'organizationId',
+  fields: ['email'],
+  blindIndexes: { email: 'emailIndex' }, // field -> index column
+};
+
+// sealRow populates both `email` (ciphertext) and `emailIndex` (hash).
+await db.insertInto('users')
+  .values(await sealRow(knot, { organizationId: org.id, email: 'user@example.com' }, cfg, bi) as any)
+  .execute();
+
+// Equality lookups go through the index column, not the encrypted one —
+// AES-GCM ciphertext is non-deterministic, so `WHERE email = ...` can
+// never match. The plugin detects that mistake and throws.
+const idx = await bi.compute(org.id, 'email', 'user@example.com');
+const user = await db.selectFrom('users').where('emailIndex', '=', idx).executeTakeFirst();
+```
+
+**Limitations:** automatic read-side decryption only applies to
+single-table queries (no joins, no aliased/subquery `FROM`) against a
+configured table — decrypt joined rows manually with `knot.decrypt()`.
+Only plain literal values passed to `.values()` / `.set()` are checked;
+raw `sql` expressions, subqueries, or column references in a configured
+column bypass the seal guard. `INSERT ... SELECT` isn't intercepted.
 
 ## Blind index (equality lookup)
 

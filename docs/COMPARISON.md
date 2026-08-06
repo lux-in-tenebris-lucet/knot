@@ -29,7 +29,7 @@ This is a decision aid, not a scoreboard. If another tool fits your stack, use i
 | Versioned wire format                   |  ✅  |   ❌   |     ✅      |           ❌            |        ✅          |       ✅      |   ✅  |
 | Built-in master-key rotation tooling    |  ✅  |   ❌   |     ⚠️      |           ⚠️            |        ✅          |       ✅      |   ✅  |
 | Deterministic blind-index for equality  |  ✅  |   ❌   |     ❌      |           ⚠️            |        ❌          |       ✅      |   ❌  |
-| Prisma / Drizzle adapters               |  ✅  |   ❌   |     Prisma  |           Prisma        |        ❌          |       ❌      |   ❌  |
+| Prisma / Drizzle / Kysely adapters       |  ✅  |   ❌   |     Prisma  |           Prisma        |        ❌          |       ❌      |   ❌  |
 
 \* `@47ng/cloak` has partial browser support, but the CLI flow depends on Node `crypto`.
 † [`prisma-field-encryption` #152](https://github.com/47ng/prisma-field-encryption/issues/152) documents an open fail-open bug in strict mode as of this writing.

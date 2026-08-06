@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Kysely adapter (`knot/kysely`): a `KyselyPlugin` (`knotKysely()`) that
+  transparently decrypts configured columns on read (`transformQuery` /
+  `transformResult`) and guards writes against silently storing plaintext.
+  Since Kysely's `transformQuery` is synchronous and encryption is not,
+  writes go through an explicit async step first — `sealField()` /
+  `sealRow()` — and the plugin throws if a configured column receives a
+  bare string instead of a sealed value.
+- `blindIndexes` config on `KyselyTableConfig` — `sealRow()` populates a
+  configured blind-index column alongside the ciphertext, for equality
+  lookups against otherwise non-deterministic AES-GCM ciphertext. The
+  plugin also throws if a query compares an encrypted column directly in
+  a `WHERE ... = ...`, since that can never match.
+- `kysely` added as an optional peer dependency, referenced only via
+  `import type` in `src/kysely/index.ts` — the core package and the
+  `knot/kysely` subpath's compiled output both remain free of any runtime
+  dependency on `kysely`.
+- 21 new tests covering the Kysely adapter against a real in-memory SQLite
+  database (via `better-sqlite3`): round-trip encryption on insert /
+  update / upsert / delete-with-returning, the write guard, fail-closed
+  reads, blind-index lookups, and the documented single-table-only scope
+  for automatic decryption.
+- Kysely quickstart section in the README.
+
 ## [0.1.2]
 
 ### Security / correctness

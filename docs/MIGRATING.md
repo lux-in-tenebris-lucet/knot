@@ -48,11 +48,12 @@ export async function reveal(tenantId: string, sealed: string): Promise<string> 
 
 All **new writes** go through knot. Reads handle both formats.
 
-> **Adapter migration flag.** If you're using the Prisma or Drizzle adapters
-> during the transition, pass `allowPlaintextReads: true` (Prisma) or
-> `{ allowPlaintext: true }` on `reveal()` / `revealRows()` (Drizzle). By
-> default the adapters are fail-closed and will refuse to return a
-> non-envelope value. Flip the flag off once the backfill is complete.
+> **Adapter migration flag.** If you're using the Prisma, Drizzle, or Kysely
+> adapters during the transition, pass `allowPlaintextReads: true` (Prisma,
+> Kysely) or `{ allowPlaintext: true }` on `reveal()` / `revealRows()`
+> (Drizzle). By default the adapters are fail-closed and will refuse to
+> return a non-envelope value. Flip the flag off once the backfill is
+> complete.
 
 ### Step 3 — backfill (background job)
 
