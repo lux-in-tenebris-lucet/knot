@@ -148,7 +148,9 @@ to run.
 - Secret storage for the master key itself (use a secrets manager)
 - Hardware security modules
 
-See [SECURITY.md](./SECURITY.md) for the full model and disclosure policy.
+See [THREAT_MODEL.md](./THREAT_MODEL.md) for the full formal threat model
+(in-scope guarantees, out-of-scope scenarios, and the assumptions they rest
+on), and [SECURITY.md](./SECURITY.md) for the disclosure policy.
 
 ## Key rotation
 

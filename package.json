@@ -53,6 +53,7 @@
     "README.md",
     "AGENTS.md",
     "SECURITY.md",
+    "THREAT_MODEL.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
@@ -64,6 +65,7 @@
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
+    "verify:vectors": "vitest run test/vectors.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "prepublishOnly": "npm run build && npm test"
