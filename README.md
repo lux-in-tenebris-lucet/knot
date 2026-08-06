@@ -27,6 +27,10 @@ const plain  = await knot.decrypt(tenantId, sealed);
 
 **IMPORTANT:** Pre-1.0. API and envelope format may change before v1.
 
+**Using an AI coding agent?** See [AGENTS.md](./AGENTS.md) for a terse,
+example-heavy integration guide, or [llms-full.txt](./llms-full.txt) for the
+complete flattened API reference. [llms.txt](./llms.txt) indexes all docs.
+
 ## Why
 
 I wrote this after getting sick of every npm encryption library using one master

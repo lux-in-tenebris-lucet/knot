@@ -51,6 +51,7 @@
   "files": [
     "dist",
     "README.md",
+    "AGENTS.md",
     "SECURITY.md",
     "LICENSE",
     "CHANGELOG.md"
