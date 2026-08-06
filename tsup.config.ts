@@ -7,6 +7,7 @@ export default defineConfig({
     'prisma/index': 'src/prisma/index.ts',
     'drizzle/index': 'src/drizzle/index.ts',
     'nestjs/index': 'src/nestjs/index.ts',
+    'typeorm/index': 'src/typeorm/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,
@@ -16,5 +17,13 @@ export default defineConfig({
   treeshake: true,
   target: 'es2022',
   platform: 'neutral',
-  external: ['@prisma/client', 'drizzle-orm', '@nestjs/common', '@nestjs/core', 'node:crypto', 'node:async_hooks'],
+  external: [
+    '@prisma/client',
+    'drizzle-orm',
+    'typeorm',
+    '@nestjs/common',
+    '@nestjs/core',
+    'node:crypto',
+    'node:async_hooks',
+  ],
 });

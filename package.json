@@ -1,7 +1,7 @@
 {
   "name": "knot-tenant-encryption",
-  "version": "0.1.2",
-  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma & Drizzle adapters. Zero dependencies, no KMS required.",
+  "version": "0.2.0",
+  "description": "Per-tenant field-level encryption for multi-tenant SaaS. HKDF-derived tenant keys, AES-256-GCM, blind indexes. Prisma, Drizzle & TypeORM adapters. Zero dependencies, no KMS required.",
   "keywords": [
     "encryption",
     "multi-tenant",
@@ -10,6 +10,7 @@
     "field-level-encryption",
     "prisma",
     "drizzle",
+    "typeorm",
     "saas",
     "hkdf",
     "aes-gcm",
@@ -48,6 +49,11 @@
       "types": "./dist/nestjs/index.d.ts",
       "import": "./dist/nestjs/index.js",
       "require": "./dist/nestjs/index.cjs"
+    },
+    "./typeorm": {
+      "types": "./dist/typeorm/index.d.ts",
+      "import": "./dist/typeorm/index.js",
+      "require": "./dist/typeorm/index.cjs"
     }
   },
   "bin": {
@@ -90,7 +96,8 @@
     "@nestjs/common": ">=9.0.0",
     "@nestjs/core": ">=9.0.0",
     "@prisma/client": ">=5.0.0",
-    "drizzle-orm": ">=0.30.0"
+    "drizzle-orm": ">=0.30.0",
+    "typeorm": ">=0.3.0"
   },
   "peerDependenciesMeta": {
     "@nestjs/common": {
@@ -103,6 +110,9 @@
       "optional": true
     },
     "drizzle-orm": {
+      "optional": true
+    },
+    "typeorm": {
       "optional": true
     }
   }
