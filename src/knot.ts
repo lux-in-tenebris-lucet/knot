@@ -4,6 +4,7 @@ import { aesGcmEncrypt, aesGcmDecrypt, randomBytes, NONCE_BYTES } from './aes.js
 import { encodeEnvelope, decodeEnvelope, isEnvelope, ENVELOPE_VERSION } from './envelope.js';
 import { UnknownKeyIdError, InvalidMasterKeyError, StrictModeViolationError } from './errors.js';
 import { toBase64Url } from './base64.js';
+import type { MasterKeyProvider } from './provider.js';
 
 const te = new TextEncoder();
 
@@ -88,6 +89,27 @@ export class Knot {
       );
     }
     return new Knot({ key: value });
+  }
+
+  /**
+   * Build a `Knot` from a `MasterKeyProvider` — env/static config, or an
+   * optional KMS-backed provider from `knot-tenant-encryption/kms` (AWS
+   * KMS, Vault, Infisical). The provider is resolved once, up front: every
+   * key id it reports is fetched and handed to the regular constructor, so
+   * the resulting `Knot` behaves identically to one built from `keys`
+   * directly. Per-tenant derivation still happens locally either way — the
+   * provider only supplies the master key material.
+   */
+  static async fromProvider(provider: MasterKeyProvider, opts: { strict?: boolean } = {}): Promise<Knot> {
+    const currentKeyId = await provider.getCurrentKeyId();
+    const knownIds = await provider.listKeyIds();
+    const ids = knownIds.includes(currentKeyId) ? knownIds : [...knownIds, currentKeyId];
+
+    const keys = await Promise.all(
+      ids.map(async (id) => ({ id, key: await provider.getKeyMaterial(id) }))
+    );
+
+    return new Knot({ keys, currentKeyId, ...(opts.strict !== undefined ? { strict: opts.strict } : {}) });
   }
 
   get currentKeyId(): string {
