@@ -18,7 +18,7 @@ A DB leak alone yields ciphertext — an attacker still needs the master key
 *and* must derive each tenant's key individually.
 
 Runs in Node, Bun, Deno, Cloudflare Workers, Vercel Edge. Ships with Prisma,
-Drizzle, Mongoose, and TypeORM adapters.
+Drizzle, Mongoose, and TypeORM adapters, plus a NestJS integration.
 
 ```ts
 import { Knot } from 'knot-tenant-encryption';
@@ -179,6 +179,22 @@ await runWithTenant(org.id, async () => {
   const row = await repo.findOneBy({ id });
   console.log(row.value); // 'sk_live_abc'
 });
+```
+
+### NestJS
+
+```ts
+import { KnotModule, KnotTenantMiddleware, KnotService } from 'knot-tenant-encryption/nestjs';
+
+@Module({ imports: [KnotModule.forRoot({ knot: { key: process.env.MASTER_KEY! } })] })
+export class AppModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(KnotTenantMiddleware).forRoutes('*');
+  }
+}
+
+// Elsewhere: no tenantId argument — KnotService reads it from the request.
+await this.knot.encrypt(customer.stripeApiKey); // knot: KnotService
 ```
 
 ## How it compares
@@ -488,6 +504,88 @@ isn't a valid envelope, was tampered with, or was encrypted for a different
 tenant raises on read rather than returning unverified data. `typeorm` is
 an optional peer dependency — install it yourself; knot's core stays at
 zero runtime dependencies either way.
+
+## NestJS adapter details
+
+```sh
+npm install @nestjs/common @nestjs/core   # if not already installed
+```
+
+```ts
+// app.module.ts
+import { Module } from '@nestjs/common';
+import { KnotModule, KnotTenantMiddleware } from 'knot-tenant-encryption/nestjs';
+
+@Module({
+  imports: [
+    KnotModule.forRoot({
+      knot: { key: process.env.MASTER_KEY! },
+      blindIndex: { key: process.env.MASTER_KEY! }, // optional, for equality lookups
+    }),
+  ],
+})
+export class AppModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(KnotTenantMiddleware).forRoutes('*');
+  }
+}
+```
+
+```ts
+// api-keys.service.ts
+import { Injectable } from '@nestjs/common';
+import { KnotService } from 'knot-tenant-encryption/nestjs';
+
+@Injectable()
+export class ApiKeysService {
+  constructor(private readonly knot: KnotService) {}
+
+  async store(value: string) {
+    // No tenantId argument — KnotService reads it from the current request.
+    return this.knot.encrypt(value);
+  }
+}
+```
+
+`KnotTenantMiddleware` resolves the tenant id per request (defaults to the
+`x-tenant-id` header; pass `tenantIdResolver` to `forRoot()`/`forRootAsync()`
+to read it from a subdomain, JWT claim, or anywhere else) and binds it via
+`AsyncLocalStorage` for the rest of the request — not a `REQUEST`-scoped
+provider, so the rest of your DI graph stays singleton-scoped. `KnotService`
+then resolves `encrypt`/`decrypt`/`decryptBytes`/`rewrap`/`blindIndex`
+against that tenant automatically.
+
+If the tenant id is only available after another guard runs (e.g. an auth
+guard that populates `req.user`), use `KnotTenantGuard` instead — apply it
+after that guard:
+
+```ts
+@UseGuards(JwtAuthGuard, KnotTenantGuard)
+```
+
+For code that runs outside request context — background jobs, queue
+consumers — call `knotService.forTenant(tenantId)` to get the same API bound
+to an explicit tenant instead of the ambient request context:
+
+```ts
+await this.knot.forTenant(job.tenantId).decrypt(row.value);
+```
+
+Async configuration (e.g. pulling the master key from `ConfigService`):
+
+```ts
+KnotModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    knot: { key: config.getOrThrow('MASTER_KEY') },
+  }),
+});
+```
+
+`@nestjs/common` and `@nestjs/core` are optional peer dependencies — the
+core `knot-tenant-encryption` package has zero runtime dependencies
+regardless of whether you use this integration.
 
 ## Blind index (equality lookup)
 
