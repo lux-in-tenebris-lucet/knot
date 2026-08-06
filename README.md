@@ -197,6 +197,20 @@ const emailIndex = await bi.compute(org.id, 'email', 'user@example.com');
 // → stable, tenant-scoped, indexable.
 ```
 
+## Recipes
+
+Practical, code-complete guides for pairing Knot's multi-tenant encryption with common
+multi-tenant stacks:
+
+- [better-auth](./docs/recipes/better-auth.md) — derive the tenant ID from better-auth's
+  organizations plugin and encrypt org-scoped data.
+- [Supabase](./docs/recipes/supabase.md) — RLS isolates rows, Knot encrypts them: pairing Postgres
+  Row Level Security with per-tenant field encryption.
+- [ZenStack](./docs/recipes/zenstack.md) — pairing ZenStack's access policies on Prisma with
+  per-tenant encryption at the field level.
+- [Nile](./docs/recipes/nile.md) — mapping Nile's tenant-aware Postgres and `nile.tenant_id`
+  context to per-tenant key derivation.
+
 ## Compatibility
 
 | Runtime              | Supported |
